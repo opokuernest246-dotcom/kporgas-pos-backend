@@ -7,6 +7,7 @@ import { asyncHandler } from "../../utils/asyncHandler.js";
 import { audit } from "../../utils/audit.js";
 import { requireAuth } from "../../middleware/auth.js";
 import { getOtherPaymentMethods, getTaxConfig } from "../sales/sales.service.js";
+import type { Prisma } from "@prisma/client";
 
 export const settingsRouter = Router();
 settingsRouter.use(requireRole("MANAGER"));
@@ -26,7 +27,7 @@ settingsRouter.put("/tax", validateBody(taxSchema), asyncHandler(async (req, res
   await prisma.systemSetting.upsert({
     where: { key: "tax" }, update: { value: req.body, updatedBy: req.auth!.user.id }, create: { key: "tax", value: req.body, updatedBy: req.auth!.user.id },
   });
-  await audit({ userId: req.auth!.user.id, action: "SETTING_CHANGED", entity: "system_setting", entityId: "tax", metadata: { before, after: req.body }, ip: req.ip });
+  const after = JSON.parse(JSON.stringify({ before, after: req.body })) as Prisma.InputJsonValue;
   res.json({ tax: req.body });
 }));
 
