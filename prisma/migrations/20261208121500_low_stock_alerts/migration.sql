@@ -1,0 +1,3 @@
+ALTER TABLE `users` ADD COLUMN `phone` VARCHAR(20) NULL;
+
+ALTER TABLE `sms_logs` MODIFY `purpose` ENUM('RECEIPT', 'OTP', 'OTHER', 'LOW_STOCK') NOT NULL;

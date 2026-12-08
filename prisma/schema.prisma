@@ -1,0 +1,694 @@
+// Phase 1 schema: identity, branches, catalogue core, audit, settings.
+// Later phases add models through additive migrations (see docs/ARCHITECTURE.md).
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "mysql"
+  url      = env("DATABASE_URL")
+}
+
+enum Role {
+  MANAGER
+  SELLER
+}
+
+model Branch {
+  id        Int      @id @default(autoincrement())
+  code      String   @unique @db.VarChar(20)
+  name      String   @db.VarChar(120)
+  address   String?  @db.VarChar(255)
+  phone     String?  @db.VarChar(30)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  users       User[]
+  assignments BranchAssignment[]
+  inventory   BranchInventory[]
+  stockMovements StockMovement[]
+  purchases      Purchase[]
+  sales          Sale[]
+  transfersOut   StockTransfer[] @relation("TransferFrom")
+  transfersIn    StockTransfer[] @relation("TransferTo")
+  expenses       Expense[]
+  returns        SaleReturn[]
+  closings       BranchDailyClosing[]
+
+  @@map("branches")
+}
+
+model User {
+  id           Int       @id @default(autoincrement())
+  name         String    @db.VarChar(120)
+  email        String    @unique @db.VarChar(190)
+  phone        String?   @db.VarChar(20)
+  passwordHash String    @db.VarChar(255)
+  role         Role
+  // Current branch. Required for SELLER, null for MANAGER (enforced in the service layer).
+  branchId     Int?
+  isActive     Boolean   @default(true)
+  lastLoginAt  DateTime?
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  branch      Branch?            @relation(fields: [branchId], references: [id])
+  sessions    Session[]
+  assignments BranchAssignment[]
+  auditLogs   AuditLog[]
+  movementsCreated   StockMovement[] @relation("MovementCreator")
+  purchasesCreated   Purchase[]      @relation("PurchaseCreator")
+  purchasesReceived  Purchase[]      @relation("PurchaseReceiver")
+  sales              Sale[]
+
+  @@index([role, isActive])
+  @@index([branchId])
+  @@map("users")
+}
+
+// History of seller-to-branch assignments (the "branch_users" table).
+// The row with endedAt = null is the current assignment and must match users.branchId.
+model BranchAssignment {
+  id        Int       @id @default(autoincrement())
+  userId    Int
+  branchId  Int
+  startedAt DateTime  @default(now())
+  endedAt   DateTime?
+
+  user   User   @relation(fields: [userId], references: [id], onDelete: Cascade)
+  branch Branch @relation(fields: [branchId], references: [id])
+
+  @@index([userId, endedAt])
+  @@index([branchId])
+  @@map("branch_users")
+}
+
+model Session {
+  id        String   @id @default(uuid()) @db.Char(36)
+  // SHA-256 of the cookie token. The raw token is never stored.
+  tokenHash String   @unique @db.Char(64)
+  userId    Int
+  expiresAt DateTime
+  ip        String?  @db.VarChar(64)
+  userAgent String?  @db.VarChar(255)
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model Category {
+  id        Int       @id @default(autoincrement())
+  name      String    @unique @db.VarChar(120)
+  isActive  Boolean   @default(true)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+  products  Product[]
+
+  @@map("categories")
+}
+
+model Product {
+  id            Int      @id @default(autoincrement())
+  name          String   @db.VarChar(190)
+  description   String?  @db.Text
+  categoryId    Int
+  costPrice     Decimal  @db.Decimal(12, 2)
+  sellingPrice  Decimal  @db.Decimal(12, 2)
+  minStockLevel Int      @default(0)
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  category  Category          @relation(fields: [categoryId], references: [id])
+  inventory BranchInventory[]
+  stockMovements StockMovement[]
+  purchaseItems  PurchaseItem[]
+  saleItems      SaleItem[]
+  transferItems  StockTransferItem[]
+  returnItems    ReturnItem[]
+
+  @@index([name])
+  @@index([categoryId])
+  @@map("products")
+}
+
+// One row per (branch, product). Created only when stock is first added, never automatically.
+model BranchInventory {
+  id          Int      @id @default(autoincrement())
+  branchId    Int
+  productId   Int
+  quantity    Int      @default(0) // sellable on-hand
+  reservedQty Int      @default(0) // reserved by approved transfers
+  damagedQty  Int      @default(0) // quarantined returns, not sellable
+  updatedAt   DateTime @updatedAt
+
+  branch  Branch  @relation(fields: [branchId], references: [id])
+  product Product @relation(fields: [productId], references: [id])
+
+  @@unique([branchId, productId])
+  @@index([productId])
+  @@map("branch_inventory")
+}
+
+model AuditLog {
+  id        BigInt   @id @default(autoincrement())
+  userId    Int?
+  action    String   @db.VarChar(60)
+  entity    String?  @db.VarChar(60)
+  entityId  String?  @db.VarChar(60)
+  metadata  Json?
+  ip        String?  @db.VarChar(64)
+  createdAt DateTime @default(now())
+
+  user User? @relation(fields: [userId], references: [id], onDelete: SetNull)
+
+  @@index([userId, createdAt])
+  @@index([entity, entityId])
+  @@index([action, createdAt])
+  @@map("audit_logs")
+}
+
+model SystemSetting {
+  key       String   @id @db.VarChar(80)
+  value     Json
+  updatedBy Int?
+  updatedAt DateTime @updatedAt
+
+  @@map("system_settings")
+}
+
+// ---------------- Phase 3: stock movements, suppliers, purchases ----------------
+
+enum StockMovementType {
+  INITIAL_STOCK
+  PURCHASE_RECEIVED
+  SALE
+  RETURN
+  ADJUSTMENT
+  TRANSFER_DISPATCHED
+  TRANSFER_RECEIVED
+  OTHER
+}
+
+enum PurchaseStatus {
+  ORDERED
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+}
+
+// Append-only ledger. quantityChange is signed; balanceAfter is the branch's sellable quantity after the change.
+model StockMovement {
+  id            BigInt            @id @default(autoincrement())
+  branchId      Int
+  productId     Int
+  type          StockMovementType
+  quantityChange Int
+  balanceAfter  Int
+  reason        String?           @db.VarChar(255)
+  referenceType String?           @db.VarChar(30)
+  referenceId   String?           @db.VarChar(40)
+  createdById   Int?
+  createdAt     DateTime          @default(now())
+
+  branch    Branch  @relation(fields: [branchId], references: [id])
+  product   Product @relation(fields: [productId], references: [id])
+  createdBy User?   @relation("MovementCreator", fields: [createdById], references: [id], onDelete: SetNull)
+
+  @@index([branchId, productId, createdAt])
+  @@index([type, createdAt])
+  @@index([referenceType, referenceId])
+  @@map("stock_movements")
+}
+
+model Supplier {
+  id        Int      @id @default(autoincrement())
+  name      String   @db.VarChar(150)
+  phone     String?  @db.VarChar(30)
+  email     String?  @db.VarChar(190)
+  address   String?  @db.VarChar(255)
+  isActive  Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  purchases Purchase[]
+
+  @@index([name])
+  @@map("suppliers")
+}
+
+model Purchase {
+  id           Int            @id @default(autoincrement())
+  supplierId   Int
+  branchId     Int            // receiving branch
+  invoiceRef   String?        @db.VarChar(80)
+  purchaseDate DateTime       @db.Date
+  status       PurchaseStatus @default(ORDERED)
+  notes        String?        @db.VarChar(500)
+  createdById  Int?
+  receivedById Int?
+  receivedAt   DateTime?
+  createdAt    DateTime       @default(now())
+  updatedAt    DateTime       @updatedAt
+
+  supplier   Supplier       @relation(fields: [supplierId], references: [id])
+  branch     Branch         @relation(fields: [branchId], references: [id])
+  createdBy  User?          @relation("PurchaseCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  receivedBy User?          @relation("PurchaseReceiver", fields: [receivedById], references: [id], onDelete: SetNull)
+  items      PurchaseItem[]
+
+  @@unique([supplierId, invoiceRef])
+  @@index([branchId, status])
+  @@index([purchaseDate])
+  @@map("purchases")
+}
+
+model PurchaseItem {
+  id               Int     @id @default(autoincrement())
+  purchaseId       Int
+  productId        Int
+  quantityOrdered  Int
+  quantityReceived Int     @default(0)
+  unitCost         Decimal @db.Decimal(12, 2)
+
+  purchase Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  product  Product  @relation(fields: [productId], references: [id])
+
+  @@unique([purchaseId, productId])
+  @@index([productId])
+  @@map("purchase_items")
+}
+
+// ---------------- Phase 4: customers, discounts, sales, payments ----------------
+
+enum SaleStatus {
+  PENDING_PAYMENT
+  COMPLETED
+  CANCELLED
+}
+
+enum PaymentMethod {
+  CASH
+  MOBILE_MONEY
+  CARD
+  OTHER
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCESSFUL
+  FAILED
+  CANCELLED
+  REFUNDED
+}
+
+enum DiscountType {
+  PERCENT
+  FIXED
+}
+
+model Customer {
+  id        Int      @id @default(autoincrement())
+  phone     String   @unique @db.VarChar(20) // normalized +233XXXXXXXXX
+  name      String?  @db.VarChar(120)
+  createdAt DateTime @default(now())
+  sales     Sale[]
+
+  @@map("customers")
+}
+
+// Order-level discounts. Sellers can only pick an active, in-date rule; they can never type an amount.
+model DiscountRule {
+  id        Int          @id @default(autoincrement())
+  name      String       @db.VarChar(120)
+  type      DiscountType
+  value     Decimal      @db.Decimal(12, 2)
+  startsAt  DateTime?
+  endsAt    DateTime?
+  isActive  Boolean      @default(true)
+  createdAt DateTime     @default(now())
+  updatedAt DateTime     @updatedAt
+  sales     Sale[]
+
+  @@map("discount_rules")
+}
+
+model Sale {
+  id              Int        @id @default(autoincrement())
+  saleNumber      String?    @unique @db.VarChar(40)
+  // Generated by the POS per checkout attempt; a retry with the same id can never create a second sale.
+  clientRequestId String     @unique @db.VarChar(64)
+  branchId        Int
+  sellerId        Int
+  customerId      Int?
+  customerPhone   String?    @db.VarChar(20)
+  subtotal        Decimal    @db.Decimal(12, 2)
+  discountRuleId  Int?
+  discountName    String?    @db.VarChar(120)
+  discountAmount  Decimal    @default(0) @db.Decimal(12, 2)
+  taxName         String?    @db.VarChar(40)
+  taxRatePercent  Decimal?   @db.Decimal(6, 3)
+  taxMode         String?    @db.VarChar(12)
+  taxAmount       Decimal    @default(0) @db.Decimal(12, 2)
+  total           Decimal    @db.Decimal(12, 2)
+  status          SaleStatus
+  completedAt     DateTime?
+  createdAt       DateTime   @default(now())
+
+  branch       Branch        @relation(fields: [branchId], references: [id])
+  seller       User          @relation(fields: [sellerId], references: [id])
+  customer     Customer?     @relation(fields: [customerId], references: [id])
+  discountRule DiscountRule? @relation(fields: [discountRuleId], references: [id])
+  items        SaleItem[]
+  payments     Payment[]
+  receipt      Receipt?
+  smsLogs      SmsLog[]
+  returns      SaleReturn[]
+  refunds      Refund[]
+
+  @@index([branchId, createdAt])
+  @@index([sellerId, createdAt])
+  @@index([status, completedAt])
+  @@map("sales")
+}
+
+// unitPrice and unitCost are snapshots taken at the moment of sale; later price changes never touch them.
+model SaleItem {
+  id          Int     @id @default(autoincrement())
+  saleId      Int
+  productId   Int
+  productName String  @db.VarChar(190)
+  quantity    Int
+  unitPrice   Decimal @db.Decimal(12, 2)
+  unitCost    Decimal @db.Decimal(12, 2)
+  lineTotal   Decimal @db.Decimal(12, 2)
+
+  sale    Sale    @relation(fields: [saleId], references: [id], onDelete: Cascade)
+  product Product @relation(fields: [productId], references: [id])
+
+  returnItems ReturnItem[]
+
+  @@unique([saleId, productId])
+  @@index([productId])
+  @@map("sale_items")
+}
+
+model Payment {
+  id             Int           @id @default(autoincrement())
+  saleId         Int
+  method         PaymentMethod
+  status         PaymentStatus
+  amount         Decimal       @db.Decimal(12, 2)
+  amountTendered Decimal?      @db.Decimal(12, 2)
+  changeGiven    Decimal?      @db.Decimal(12, 2)
+  reference      String?       @unique @db.VarChar(80)
+  paidAt         DateTime?
+  createdAt      DateTime      @default(now())
+
+  // Provider / electronic payment tracking (Phase 5)
+  providerName          String?   @db.VarChar(20)  // HUBTEL | MOCK
+  methodLabel           String?   @db.VarChar(60)  // name of a configured "other" method
+  momoChannel           String?   @db.VarChar(20)  // mtn-gh | vodafone-gh | tigo-gh
+  payerPhone            String?   @db.VarChar(20)
+  checkoutUrl           String?   @db.VarChar(500)
+  providerTransactionId String?   @db.VarChar(80)
+  externalTransactionId String?   @db.VarChar(80)
+  failureReason         String?   @db.VarChar(255)
+  callbackToken         String?   @unique @db.VarChar(64)
+  lastCheckedAt         DateTime?
+
+  sale Sale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+
+  @@index([saleId])
+  @@index([method, status])
+  @@index([status, createdAt])
+  @@map("payments")
+}
+
+// ---------------- Phase 5: receipts, SMS, phone verification ----------------
+
+enum SmsStatus {
+  QUEUED     // saved, not yet handed to the gateway
+  SUBMITTED  // gateway accepted it. This is NOT proof of delivery.
+  DELIVERED  // only set when the provider's status check confirms delivery
+  FAILED
+}
+
+enum SmsPurpose {
+  RECEIPT
+  OTP
+  OTHER
+  LOW_STOCK
+}
+
+model Receipt {
+  id            Int      @id @default(autoincrement())
+  saleId        Int      @unique
+  receiptNumber String   @unique @db.VarChar(50)
+  issuedAt      DateTime @default(now())
+
+  sale Sale @relation(fields: [saleId], references: [id], onDelete: Cascade)
+
+  @@map("receipts")
+}
+
+model SmsLog {
+  id                Int        @id @default(autoincrement())
+  purpose           SmsPurpose
+  saleId            Int?
+  recipient         String     @db.VarChar(20)
+  content           String     @db.Text // OTP messages are stored with the code hidden
+  provider          String     @db.VarChar(20)
+  providerMessageId String?    @db.VarChar(64)
+  status            SmsStatus  @default(QUEUED)
+  providerStatus    String?    @db.VarChar(60)
+  error             String?    @db.VarChar(255)
+  sentById          Int?
+  lastCheckedAt     DateTime?
+  createdAt         DateTime   @default(now())
+  updatedAt         DateTime   @updatedAt
+
+  sale Sale? @relation(fields: [saleId], references: [id], onDelete: SetNull)
+
+  @@index([saleId, purpose])
+  @@index([status, createdAt])
+  @@index([recipient, createdAt])
+  @@map("sms_logs")
+}
+
+// One-time codes proving the person at the till controls the Mobile Money number (Hubtel requires this
+// for Direct Receive Money). Codes and verification tokens are stored hashed only.
+model PhoneOtp {
+  id            Int       @id @default(autoincrement())
+  phone         String    @db.VarChar(20)
+  codeHash      String    @db.Char(64)
+  tokenHash     String?   @unique @db.Char(64)
+  attempts      Int       @default(0)
+  expiresAt     DateTime
+  verifiedAt    DateTime?
+  consumedAt    DateTime?
+  createdById   Int?
+  createdAt     DateTime  @default(now())
+
+  @@index([phone, createdAt])
+  @@map("phone_otps")
+}
+
+// ---------------- Phase 6: inter-branch transfers ----------------
+// Rules: a request changes nothing. Approval RESERVES stock at the sender. Dispatch deducts it and the goods are "in transit".
+// Stock reaches the receiver only when receipt is confirmed. Unreceived units stay in transit until received or written off
+// as a recorded discrepancy. Transfers are internal movements: never sales, revenue or expenses.
+enum TransferStatus {
+  PENDING_APPROVAL
+  APPROVED
+  REJECTED
+  IN_TRANSIT          // dispatched, nothing received yet
+  PARTIALLY_RECEIVED
+  RECEIVED
+  CANCELLED
+  DISCREPANCY_REPORTED // closed with units written off as lost or short
+}
+
+model StockTransfer {
+  id               Int            @id @default(autoincrement())
+  reference        String?        @unique @db.VarChar(30)
+  fromBranchId     Int
+  toBranchId       Int
+  status           TransferStatus @default(PENDING_APPROVAL)
+  reason           String         @db.VarChar(255)
+  requestedById    Int
+  approvedById     Int?
+  dispatchedById   Int?
+  receivedById     Int?
+  rejectionReason  String?        @db.VarChar(255)
+  discrepancyNotes String?        @db.Text
+  requestedAt      DateTime       @default(now())
+  approvedAt       DateTime?
+  dispatchedAt     DateTime?
+  receivedAt       DateTime?
+  updatedAt        DateTime       @updatedAt
+
+  fromBranch Branch              @relation("TransferFrom", fields: [fromBranchId], references: [id])
+  toBranch   Branch              @relation("TransferTo", fields: [toBranchId], references: [id])
+  items      StockTransferItem[]
+
+  @@index([fromBranchId, status])
+  @@index([toBranchId, status])
+  @@index([status, requestedAt])
+  @@map("stock_transfers")
+}
+
+model StockTransferItem {
+  id            Int      @id @default(autoincrement())
+  transferId    Int
+  productId     Int
+  requestedQty  Int
+  approvedQty   Int      @default(0)
+  dispatchedQty Int      @default(0)
+  receivedQty   Int      @default(0)
+  writtenOffQty Int      @default(0)
+  unitCost      Decimal? @db.Decimal(12, 2) // cost at dispatch, for valuing stock in transit
+
+  transfer StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  product  Product       @relation(fields: [productId], references: [id])
+
+  @@unique([transferId, productId])
+  @@index([productId])
+  @@map("stock_transfer_items")
+}
+
+// ---------------- Phase 7: expenses, returns, refunds ----------------
+enum ExpenseCategory {
+  TRANSPORTATION
+  ELECTRICITY
+  RENT
+  REPAIRS
+  SALARIES
+  MAINTENANCE
+  MISCELLANEOUS
+}
+
+model Expense {
+  id           Int             @id @default(autoincrement())
+  branchId     Int
+  category     ExpenseCategory
+  description  String          @db.VarChar(255)
+  amount       Decimal         @db.Decimal(12, 2)
+  expenseDate  DateTime        @db.Date
+  reference    String?         @db.VarChar(80)
+  notes        String?         @db.VarChar(500)
+  recordedById Int
+  voidedAt     DateTime?
+  voidReason   String?         @db.VarChar(255)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+
+  branch Branch @relation(fields: [branchId], references: [id])
+
+  @@index([branchId, expenseDate])
+  @@index([category])
+  @@map("expenses")
+}
+
+enum ReturnStatus {
+  REQUESTED
+  APPROVED
+  REJECTED
+}
+
+enum ItemCondition {
+  SELLABLE
+  DAMAGED
+}
+
+model SaleReturn {
+  id            Int          @id @default(autoincrement())
+  saleId        Int
+  branchId      Int
+  status        ReturnStatus @default(REQUESTED)
+  reason        String       @db.VarChar(255)
+  requestedById Int
+  decidedById   Int?
+  decisionNote  String?      @db.VarChar(255)
+  requestedAt   DateTime     @default(now())
+  decidedAt     DateTime?
+
+  sale   Sale         @relation(fields: [saleId], references: [id])
+  branch Branch       @relation(fields: [branchId], references: [id])
+  items  ReturnItem[]
+  refund Refund?
+
+  @@index([saleId])
+  @@index([branchId, status])
+  @@map("returns")
+}
+
+model ReturnItem {
+  id         Int           @id @default(autoincrement())
+  returnId   Int
+  saleItemId Int
+  productId  Int
+  quantity   Int
+  condition  ItemCondition @default(SELLABLE)
+  unitPrice  Decimal       @db.Decimal(12, 2)
+  unitCost   Decimal       @db.Decimal(12, 2)
+  lineRefund Decimal?      @db.Decimal(12, 2)
+
+  ret      SaleReturn @relation(fields: [returnId], references: [id], onDelete: Cascade)
+  saleItem SaleItem   @relation(fields: [saleItemId], references: [id])
+  product  Product    @relation(fields: [productId], references: [id])
+
+  @@index([returnId])
+  @@index([saleItemId])
+  @@map("return_items")
+}
+
+// A refund is always tied to its return and to the ORIGINAL sale, which is never deleted or edited.
+model Refund {
+  id            Int           @id @default(autoincrement())
+  returnId      Int           @unique
+  saleId        Int
+  amount        Decimal       @db.Decimal(12, 2)
+  taxAmount     Decimal       @default(0) @db.Decimal(12, 2)
+  method        PaymentMethod
+  reference     String?       @db.VarChar(80)
+  notes         String?       @db.VarChar(255)
+  processedById Int
+  processedAt   DateTime      @default(now())
+
+  ret  SaleReturn @relation(fields: [returnId], references: [id])
+  sale Sale       @relation(fields: [saleId], references: [id])
+
+  @@index([saleId])
+  @@index([processedAt])
+  @@map("refunds")
+}
+
+// ---------------- Phase 8: daily closing ----------------
+enum ClosingStatus {
+  OPEN
+  CLOSED
+}
+
+model BranchDailyClosing {
+  id          Int           @id @default(autoincrement())
+  branchId    Int
+  closingDate DateTime      @db.Date
+  status      ClosingStatus @default(OPEN)
+  snapshot    Json?
+  notes       String?       @db.VarChar(500)
+  closedById  Int?
+  closedAt    DateTime?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  branch Branch @relation(fields: [branchId], references: [id])
+
+  @@unique([branchId, closingDate])
+  @@map("branch_daily_closings")
+}

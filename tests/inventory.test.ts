@@ -1,0 +1,152 @@
+import argon2 from "argon2";
+import request from "supertest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { prisma } from "../src/config/db.js";
+import { app } from "../src/app.js";
+
+const H = { "X-Requested-With": "XMLHttpRequest" };
+const PW = "Test-Password-123!";
+let mgr: ReturnType<typeof request.agent>, seller: ReturnType<typeof request.agent>;
+let bA = 0, bB = 0, productId = 0, supplierId = 0;
+
+async function agentFor(email: string) {
+  const a = request.agent(app);
+  expect((await a.post("/api/auth/login").set(H).send({ email, password: PW })).status).toBe(200);
+  return a;
+}
+const stock = async (branchId: number) =>
+  (await prisma.branchInventory.findUnique({ where: { branchId_productId: { branchId, productId } } }))?.quantity ?? null;
+
+beforeAll(async () => {
+  const hash = await argon2.hash(PW, { type: argon2.argon2id });
+  bA = (await prisma.branch.create({ data: { code: "TI1", name: "TI Branch A" } })).id;
+  bB = (await prisma.branch.create({ data: { code: "TI2", name: "TI Branch B" } })).id;
+  await prisma.user.createMany({ data: [
+    { name: "I Manager", email: "i-manager@test.local", passwordHash: hash, role: "MANAGER" },
+    { name: "I Seller", email: "i-seller@test.local", passwordHash: hash, role: "SELLER", branchId: bA },
+  ]});
+  const cat = await prisma.category.create({ data: { name: "ZZI Category" } });
+  productId = (await prisma.product.create({ data: { name: "ZZI Item", categoryId: cat.id, costPrice: "10.00", sellingPrice: "15.00", minStockLevel: 5 } })).id;
+  supplierId = (await prisma.supplier.create({ data: { name: "ZZI Supplier" } })).id;
+  mgr = await agentFor("i-manager@test.local");
+  seller = await agentFor("i-seller@test.local");
+});
+
+afterAll(async () => {
+  await prisma.stockMovement.deleteMany({ where: { product: { name: { startsWith: "ZZI " } } } });
+  await prisma.branchInventory.deleteMany({ where: { product: { name: { startsWith: "ZZI " } } } });
+  await prisma.purchase.deleteMany({ where: { supplier: { name: { startsWith: "ZZI " } } } });
+  await prisma.supplier.deleteMany({ where: { name: { startsWith: "ZZI " } } });
+  await prisma.product.deleteMany({ where: { name: { startsWith: "ZZI " } } });
+  await prisma.category.deleteMany({ where: { name: { startsWith: "ZZI " } } });
+  await prisma.user.deleteMany({ where: { email: { startsWith: "i-" } } });
+  await prisma.branch.deleteMany({ where: { code: { in: ["TI1", "TI2"] } } });
+  await prisma.$disconnect();
+});
+
+describe("branch stock", () => {
+  it("keeps stock separate per branch and logs initial stock", async () => {
+    expect(await stock(bA)).toBeNull(); // product registered, no stock anywhere
+    const r = await mgr.post("/api/inventory/add-stock").set(H).send({ branchId: bA, productId, quantity: 20 });
+    expect(r.status).toBe(201);
+    expect(await stock(bA)).toBe(20);
+    expect(await stock(bB)).toBeNull();
+    const m = await prisma.stockMovement.findFirst({ where: { branchId: bA, productId } });
+    expect(m).toMatchObject({ type: "INITIAL_STOCK", quantityChange: 20, balanceAfter: 20 });
+  });
+
+  it("requires a reason for later additions and for every adjustment", async () => {
+    expect((await mgr.post("/api/inventory/add-stock").set(H).send({ branchId: bA, productId, quantity: 5 })).status).toBe(400);
+    expect((await mgr.post("/api/inventory/add-stock").set(H).send({ branchId: bA, productId, quantity: 5, reason: "Found in storeroom" })).status).toBe(201);
+    expect(await stock(bA)).toBe(25);
+    expect((await mgr.post("/api/inventory/adjust").set(H).send({ branchId: bA, productId, newQuantity: 22 })).status).toBe(400);
+    expect((await mgr.post("/api/inventory/adjust").set(H).send({ branchId: bA, productId, newQuantity: -1, reason: "typo" })).status).toBe(400);
+    const ok = await mgr.post("/api/inventory/adjust").set(H).send({ branchId: bA, productId, newQuantity: 22, reason: "Stock count" });
+    expect(ok.status).toBe(200);
+    expect(await stock(bA)).toBe(22);
+    const m = await prisma.stockMovement.findFirst({ where: { branchId: bA, productId, type: "ADJUSTMENT" } });
+    expect(m).toMatchObject({ quantityChange: -3, balanceAfter: 22 });
+  });
+
+  it("cannot adjust a branch that has no stock record", async () => {
+    expect((await mgr.post("/api/inventory/adjust").set(H).send({ branchId: bB, productId, newQuantity: 3, reason: "Count" })).status).toBe(409);
+  });
+
+  it("will not drop stock below units reserved for transfers", async () => {
+    await prisma.branchInventory.update({ where: { branchId_productId: { branchId: bA, productId } }, data: { reservedQty: 10 } });
+    expect((await mgr.post("/api/inventory/adjust").set(H).send({ branchId: bA, productId, newQuantity: 8, reason: "Count" })).status).toBe(409);
+    await prisma.branchInventory.update({ where: { branchId_productId: { branchId: bA, productId } }, data: { reservedQty: 0 } });
+  });
+
+  it("flags low and out-of-stock items", async () => {
+    await mgr.post("/api/inventory/adjust").set(H).send({ branchId: bA, productId, newQuantity: 3, reason: "Count" });
+    const low = await mgr.get(`/api/inventory?branchId=${bA}&status=low&search=ZZI`);
+    expect(low.body.items.map((i: { productId: number }) => i.productId)).toContain(productId);
+    await mgr.post("/api/inventory/adjust").set(H).send({ branchId: bA, productId, newQuantity: 0, reason: "Count" });
+    const out = await mgr.get(`/api/inventory?branchId=${bA}&status=out&search=ZZI`);
+    expect(out.body.items[0].state).toBe("OUT");
+    await mgr.post("/api/inventory/adjust").set(H).send({ branchId: bA, productId, newQuantity: 22, reason: "Recount" });
+  });
+
+  it("shows Sellers only their branch, without cost data, and blocks writes", async () => {
+    await mgr.post("/api/inventory/add-stock").set(H).send({ branchId: bB, productId, quantity: 7 });
+    const r = await seller.get(`/api/inventory?branchId=${bB}&search=ZZI`); // branchId is ignored for sellers
+    expect(r.status).toBe(200);
+    expect(r.body.items).toHaveLength(1);
+    expect(r.body.items[0].branchId).toBe(bA);
+    expect(r.body.items[0].quantity).toBe(22);
+    expect(r.body.items[0]).not.toHaveProperty("costPrice");
+    expect((await seller.post("/api/inventory/add-stock").set(H).send({ branchId: bA, productId, quantity: 1, reason: "x" })).status).toBe(403);
+    expect((await seller.get("/api/inventory/movements")).status).toBe(403);
+    expect((await seller.get("/api/inventory/summary")).status).toBe(403);
+  });
+
+  it("reports valuation from current cost price", async () => {
+    const r = await mgr.get("/api/inventory/summary");
+    const a = r.body.branches.find((b: { branchId: number }) => b.branchId === bA);
+    expect(a.units).toBe(22);
+    expect(a.value).toBe("220.00");
+  });
+});
+
+describe("purchases", () => {
+  let purchaseId = 0, itemId = 0;
+
+  it("recording a purchase does not change stock", async () => {
+    const before = await stock(bB);
+    const r = await mgr.post("/api/purchases").set(H).send({
+      supplierId, branchId: bB, invoiceRef: "INV-ZZI-1", purchaseDate: "2026-12-01", items: [{ productId, quantity: 10, unitCost: "9.50" }],
+    });
+    expect(r.status).toBe(201);
+    expect(r.body.purchase.status).toBe("ORDERED");
+    expect(r.body.purchase.totalCost).toBe("95.00");
+    purchaseId = r.body.purchase.id; itemId = r.body.purchase.items[0].id;
+    expect(await stock(bB)).toBe(before);
+    const dup = await mgr.post("/api/purchases").set(H).send({
+      supplierId, branchId: bB, invoiceRef: "INV-ZZI-1", purchaseDate: "2026-12-01", items: [{ productId, quantity: 1, unitCost: "9.50" }],
+    });
+    expect(dup.status).toBe(409);
+  });
+
+  it("partial receipt adds only what arrived", async () => {
+    const before = (await stock(bB))!;
+    const r = await mgr.post(`/api/purchases/${purchaseId}/receive`).set(H).send({ items: [{ itemId, quantity: 4 }] });
+    expect(r.status).toBe(200);
+    expect(r.body.purchase.status).toBe("PARTIALLY_RECEIVED");
+    expect(await stock(bB)).toBe(before + 4);
+    expect((await mgr.post(`/api/purchases/${purchaseId}/receive`).set(H).send({ items: [{ itemId, quantity: 7 }] })).status).toBe(409); // only 6 left
+    expect((await mgr.post(`/api/purchases/${purchaseId}/cancel`).set(H)).status).toBe(409);
+    const m = await prisma.stockMovement.findFirst({ where: { branchId: bB, productId, type: "PURCHASE_RECEIVED" } });
+    expect(m).toMatchObject({ quantityChange: 4, referenceType: "purchase", referenceId: String(purchaseId) });
+  });
+
+  it("two simultaneous receipts cannot over-receive", async () => {
+    const before = (await stock(bB))!;
+    const send = () => mgr.post(`/api/purchases/${purchaseId}/receive`).set(H).send({ items: [{ itemId, quantity: 6 }] });
+    const [a, b] = await Promise.all([send(), send()]);
+    expect([a.status, b.status].sort()).toEqual([200, 409]);
+    expect(await stock(bB)).toBe(before + 6);
+    const final = await mgr.get(`/api/purchases/${purchaseId}`);
+    expect(final.body.purchase.status).toBe("RECEIVED");
+  });
+});

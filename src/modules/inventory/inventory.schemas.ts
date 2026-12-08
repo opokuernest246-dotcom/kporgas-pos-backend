@@ -1,0 +1,33 @@
+import { z } from "zod";
+
+const reason = z.string().trim().max(255);
+const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD.");
+
+export const addStockSchema = z.object({
+  branchId: z.number().int().positive(),
+  productId: z.number().int().positive(),
+  quantity: z.number().int().min(1).max(1_000_000),
+  reason: reason.optional(),
+});
+
+export const adjustStockSchema = z.object({
+  branchId: z.number().int().positive(),
+  productId: z.number().int().positive(),
+  newQuantity: z.number().int().min(0).max(1_000_000), // the physically counted quantity
+  reason: reason.min(3, "A reason is required for every adjustment."),
+});
+
+export const inventoryQuery = z.object({
+  branchId: z.coerce.number().int().positive().optional(),
+  search: z.string().trim().max(100).optional(),
+  categoryId: z.coerce.number().int().positive().optional(),
+  status: z.enum(["all", "low", "out"]).default("all"),
+});
+
+export const movementsQuery = z.object({
+  branchId: z.coerce.number().int().positive().optional(),
+  productId: z.coerce.number().int().positive().optional(),
+  type: z.enum(["INITIAL_STOCK", "PURCHASE_RECEIVED", "SALE", "RETURN", "ADJUSTMENT", "TRANSFER_DISPATCHED", "TRANSFER_RECEIVED", "OTHER"]).optional(),
+  from: date.optional(),
+  to: date.optional(),
+});
