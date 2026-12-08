@@ -38,7 +38,7 @@ reportsRouter.get("/company/export", asyncHandler(async (req, res) => {
     { title: "Top products", columns: [{ header: "Product", key: "name", width: 30 }, { header: "Units", key: "units" }, { header: "Revenue (GHS)", key: "revenue" }], rows: r.topProducts },
     { title: "Sellers", columns: [{ header: "Seller", key: "name", width: 26 }, { header: "Transactions", key: "transactions" }, { header: "Revenue (GHS)", key: "revenue" }], rows: r.sellers },
     { title: "Inventory now", columns: [{ header: "Branch", key: "branchName" }, { header: "Units", key: "units" }, { header: "Damaged", key: "damaged" }, { header: "Value at cost", key: "value" }, { header: "Low", key: "lowStock" }, { header: "Out", key: "outOfStock" }], rows: r.inventory.branches },
-    { title: "Transfers", columns: [{ header: "Reference", key: "reference" }, { header: "From", key: "from" }, { header: "To", key: "to" }, { header: "Status", key: "status" }, { header: "Units", key: "units" }], rows: r.transfers.recent },
+    { title: "Transfers", columns: [{ header: "Reference", key: "reference" }, { header: "From", key: "from" }, { header: "To", key: "to" }, { header: "Status", key: "status" }, { header: "Units", key: "units" }], rows: r.transfers.recent.map(t => ({ reference: t.reference, from: t.from, to: t.to, status: t.status, units: t.units })) },
   ];
   await sendExport(res, exportFormat(req.query.format), `company-report-${r.filters.from}-to-${r.filters.to}`, `KPORGAS company report ${r.filters.from} to ${r.filters.to}`, sections);
 }));
@@ -60,7 +60,7 @@ reportsRouter.get("/daily/export", asyncHandler(async (req, res) => {
       { header: "Returns", key: "sellableReturns" }, { header: "Sold", key: "sold" }, { header: "Transferred out", key: "transferredOut" }, { header: "Other -", key: "otherDeductions" }, { header: "Closing", key: "closing" }], rows: r.stock.rows },
     { title: "Sales", columns: [{ header: "Metric", key: "metric", width: 24 }, { header: "Value", key: "value" }], rows: rowsOf(r.sales) },
     { title: "Financial", columns: [{ header: "Metric", key: "metric", width: 24 }, { header: "Value", key: "value" }], rows: rowsOf(r.financial) },
-    { title: "Transfers", columns: [{ header: "Reference", key: "reference" }, { header: "From", key: "from" }, { header: "To", key: "to" }, { header: "Status", key: "status" }], rows: r.transfers.rows },
+    { title: "Transfers", columns: [{ header: "Reference", key: "reference" }, { header: "From", key: "from" }, { header: "To", key: "to" }, { header: "Status", key: "status" }], rows: r.transfers.rows.map(t => ({ reference: t.reference, from: t.from, to: t.to, status: t.status })) },
   ]);
 }));
 

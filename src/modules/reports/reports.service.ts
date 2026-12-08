@@ -64,7 +64,7 @@ export async function dailyReport(branchId: number, date: string) {
     closing: r.opening + r.supplierReceived + r.fromOtherBranches + r.otherAdditions + r.sellableReturns - r.sold - r.transferredOut - r.otherDeductions }))
     .filter(r => r.opening !== 0 || r.closing !== 0 || r.supplierReceived || r.fromOtherBranches || r.otherAdditions || r.sellableReturns || r.sold || r.transferredOut || r.otherDeductions)
     .sort((a, b) => a.name.localeCompare(b.name));
-  const sum = (k: keyof Row) => stockRows.reduce((n, r) => n + (r[k] as number), 0);
+  const sum = (k: keyof Row | "closing") => stockRows.reduce((n, r) => n + (k === "closing" ? r.closing : r[k] as number), 0);
   const isTodayOrLater = date >= todayStr();
   const matchesCurrent = isTodayOrLater ? stockRows.every(r => (current.find(c => c.productId === r.productId)?.quantity ?? 0) === r.closing) : null;
 
