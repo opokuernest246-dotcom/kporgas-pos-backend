@@ -4,14 +4,11 @@ generator client {
   provider = "prisma-client-js"
 }
 
-
-
 datasource db {
   provider  = "postgresql"
   url       = env("DATABASE_URL")
   directUrl = env("DIRECT_URL")
 }
-
 
 enum Role {
   MANAGER
@@ -28,14 +25,14 @@ model Branch {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  users       User[]
-  assignments BranchAssignment[]
-  inventory   BranchInventory[]
+  users          User[]
+  assignments    BranchAssignment[]
+  inventory      BranchInventory[]
   stockMovements StockMovement[]
   purchases      Purchase[]
   sales          Sale[]
-  transfersOut   StockTransfer[] @relation("TransferFrom")
-  transfersIn    StockTransfer[] @relation("TransferTo")
+  transfersOut   StockTransfer[]      @relation("TransferFrom")
+  transfersIn    StockTransfer[]      @relation("TransferTo")
   expenses       Expense[]
   returns        SaleReturn[]
   closings       BranchDailyClosing[]
@@ -57,14 +54,14 @@ model User {
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
-  branch      Branch?            @relation(fields: [branchId], references: [id])
-  sessions    Session[]
-  assignments BranchAssignment[]
-  auditLogs   AuditLog[]
-  movementsCreated   StockMovement[] @relation("MovementCreator")
-  purchasesCreated   Purchase[]      @relation("PurchaseCreator")
-  purchasesReceived  Purchase[]      @relation("PurchaseReceiver")
-  sales              Sale[]
+  branch            Branch?            @relation(fields: [branchId], references: [id])
+  sessions          Session[]
+  assignments       BranchAssignment[]
+  auditLogs         AuditLog[]
+  movementsCreated  StockMovement[]    @relation("MovementCreator")
+  purchasesCreated  Purchase[]         @relation("PurchaseCreator")
+  purchasesReceived Purchase[]         @relation("PurchaseReceiver")
+  sales             Sale[]
 
   @@index([role, isActive])
   @@index([branchId])
@@ -128,8 +125,8 @@ model Product {
   createdAt     DateTime @default(now())
   updatedAt     DateTime @updatedAt
 
-  category  Category          @relation(fields: [categoryId], references: [id])
-  inventory BranchInventory[]
+  category       Category            @relation(fields: [categoryId], references: [id])
+  inventory      BranchInventory[]
   stockMovements StockMovement[]
   purchaseItems  PurchaseItem[]
   saleItems      SaleItem[]
@@ -178,7 +175,7 @@ model AuditLog {
 }
 
 model SystemSetting {
-  key       String   @id @db.VarChar(80)
+  key       String   @id @default(80)
   value     Json
   updatedBy Int?
   updatedAt DateTime @updatedAt
@@ -208,17 +205,17 @@ enum PurchaseStatus {
 
 // Append-only ledger. quantityChange is signed; balanceAfter is the branch's sellable quantity after the change.
 model StockMovement {
-  id            BigInt            @id @default(autoincrement())
-  branchId      Int
-  productId     Int
-  type          StockMovementType
+  id             BigInt            @id @default(autoincrement())
+  branchId       Int
+  productId      Int
+  type           StockMovementType
   quantityChange Int
-  balanceAfter  Int
-  reason        String?           @db.VarChar(255)
-  referenceType String?           @db.VarChar(30)
-  referenceId   String?           @db.VarChar(40)
-  createdById   Int?
-  createdAt     DateTime          @default(now())
+  balanceAfter   Int
+  reason         String?           @db.VarChar(255)
+  referenceType  String?           @db.VarChar(30)
+  referenceId    String?           @db.VarChar(40)
+  createdById    Int?
+  createdAt      DateTime          @default(now())
 
   branch    Branch  @relation(fields: [branchId], references: [id])
   product   Product @relation(fields: [productId], references: [id])
@@ -249,7 +246,7 @@ model Supplier {
 model Purchase {
   id           Int            @id @default(autoincrement())
   supplierId   Int
-  branchId     Int            // receiving branch
+  branchId     Int // receiving branch
   invoiceRef   String?        @db.VarChar(80)
   purchaseDate DateTime       @db.Date
   status       PurchaseStatus @default(ORDERED)
@@ -415,15 +412,15 @@ model Payment {
   createdAt      DateTime      @default(now())
 
   // Provider / electronic payment tracking (Phase 5)
-  providerName          String?   @db.VarChar(20)  // HUBTEL | MOCK
-  methodLabel           String?   @db.VarChar(60)  // name of a configured "other" method
-  momoChannel           String?   @db.VarChar(20)  // mtn-gh | vodafone-gh | tigo-gh
-  payerPhone            String?   @db.VarChar(20)
-  checkoutUrl           String?   @db.VarChar(500)
-  providerTransactionId String?   @db.VarChar(80)
-  externalTransactionId String?   @db.VarChar(80)
-  failureReason         String?   @db.VarChar(255)
-  callbackToken         String?   @unique @db.VarChar(64)
+  providerName          String? @db.VarChar(20) // HUBTEL | MOCK
+  methodLabel           String? @db.VarChar(60) // name of a configured "other" method
+  momoChannel           String? @db.VarChar(20) // mtn-gh | vodafone-gh | tigo-gh
+  payerPhone            String? @db.VarChar(20)
+  checkoutUrl           String? @db.VarChar(500)
+  providerTransactionId String? @db.VarChar(80)
+  externalTransactionId String? @db.VarChar(80)
+  failureReason         String? @db.VarChar(255)
+  callbackToken         String? @unique @db.VarChar(64)
   lastCheckedAt         DateTime?
 
   sale Sale @relation(fields: [saleId], references: [id], onDelete: Cascade)
@@ -437,9 +434,9 @@ model Payment {
 // ---------------- Phase 5: receipts, SMS, phone verification ----------------
 
 enum SmsStatus {
-  QUEUED     // saved, not yet handed to the gateway
-  SUBMITTED  // gateway accepted it. This is NOT proof of delivery.
-  DELIVERED  // only set when the provider's status check confirms delivery
+  QUEUED // saved, not yet handed to the gateway
+  SUBMITTED // gateway accepted it. This is NOT proof of delivery.
+  DELIVERED // only set when the provider's status check confirms delivery
   FAILED
 }
 
@@ -488,16 +485,16 @@ model SmsLog {
 // One-time codes proving the person at the till controls the Mobile Money number (Hubtel requires this
 // for Direct Receive Money). Codes and verification tokens are stored hashed only.
 model PhoneOtp {
-  id            Int       @id @default(autoincrement())
-  phone         String    @db.VarChar(20)
-  codeHash      String    @db.Char(64)
-  tokenHash     String?   @unique @db.Char(64)
-  attempts      Int       @default(0)
-  expiresAt     DateTime
-  verifiedAt    DateTime?
-  consumedAt    DateTime?
-  createdById   Int?
-  createdAt     DateTime  @default(now())
+  id          Int       @id @default(autoincrement())
+  phone       String    @db.VarChar(20)
+  codeHash    String    @db.Char(64)
+  tokenHash   String?   @unique @db.Char(64)
+  attempts    Int       @default(0)
+  expiresAt   DateTime
+  verifiedAt  DateTime?
+  consumedAt  DateTime?
+  createdById Int?
+  createdAt   DateTime  @default(now())
 
   @@index([phone, createdAt])
   @@map("phone_otps")
@@ -511,7 +508,7 @@ enum TransferStatus {
   PENDING_APPROVAL
   APPROVED
   REJECTED
-  IN_TRANSIT          // dispatched, nothing received yet
+  IN_TRANSIT // dispatched, nothing received yet
   PARTIALLY_RECEIVED
   RECEIVED
   CANCELLED
