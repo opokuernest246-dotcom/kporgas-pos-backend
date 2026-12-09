@@ -175,14 +175,13 @@ model AuditLog {
 }
 
 model SystemSetting {
-  key       String   @id @default(80)
+  key       String   @id
   value     Json
   updatedBy Int?
   updatedAt DateTime @updatedAt
 
   @@map("system_settings")
 }
-
 // ---------------- Phase 3: stock movements, suppliers, purchases ----------------
 
 enum StockMovementType {
