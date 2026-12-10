@@ -37,10 +37,12 @@ export async function dailyReport(branchId: number, date: string) {
 
   const [moves, opening, current] = await Promise.all([
     prisma.$queryRaw<{ productId: number; type: string; sgn: unknown; qty: unknown }[]>(Prisma.sql`
-      SELECT productId, type, SIGN(quantityChange) AS sgn, SUM(quantityChange) AS qty FROM stock_movements
-      WHERE branchId = ${branchId} AND createdAt >= ${start} AND createdAt < ${end} GROUP BY productId, type, SIGN(quantityChange)`),
+      SELECT "productId", "type", SIGN("quantityChange") AS sgn, SUM("quantityChange") AS qty FROM stock_movements
+      WHERE "branchId" = ${branchId} AND "createdAt" >= ${start} AND "createdAt" < ${end}
+      GROUP BY "productId", "type", SIGN("quantityChange")`),
     prisma.$queryRaw<{ productId: number; qty: unknown }[]>(Prisma.sql`
-      SELECT productId, SUM(quantityChange) AS qty FROM stock_movements WHERE branchId = ${branchId} AND createdAt < ${start} GROUP BY productId`),
+      SELECT "productId", SUM("quantityChange") AS qty FROM stock_movements
+      WHERE "branchId" = ${branchId} AND "createdAt" < ${start} GROUP BY "productId"`),
     prisma.branchInventory.findMany({ where: { branchId }, select: { productId: true, quantity: true } }),
   ]);
 
@@ -72,12 +74,12 @@ export async function dailyReport(branchId: number, date: string) {
   const [agg, byMethod, [cogsRow], [refRow], [retRow], exp, transfers, closing] = await Promise.all([
     prisma.sale.aggregate({ where: saleWhere, _sum: { subtotal: true, discountAmount: true, taxAmount: true, total: true }, _count: true }),
     prisma.payment.groupBy({ by: ["method"], where: { status: "SUCCESSFUL", sale: saleWhere }, _sum: { amount: true }, _count: true }),
-    prisma.$queryRaw<{ c: unknown }[]>(Prisma.sql`SELECT SUM(si.unitCost * si.quantity) AS c FROM sale_items si JOIN sales s ON s.id = si.saleId
-      WHERE s.branchId = ${branchId} AND s.status = 'COMPLETED' AND s.completedAt >= ${start} AND s.completedAt < ${end}`),
-    prisma.$queryRaw<{ a: unknown; t: unknown; n: unknown }[]>(Prisma.sql`SELECT SUM(r.amount) AS a, SUM(r.taxAmount) AS t, COUNT(*) AS n FROM refunds r JOIN returns rt ON rt.id = r.returnId
-      WHERE rt.branchId = ${branchId} AND r.processedAt >= ${start} AND r.processedAt < ${end}`),
-    prisma.$queryRaw<{ c: unknown }[]>(Prisma.sql`SELECT SUM(ri.unitCost * ri.quantity) AS c FROM return_items ri JOIN returns rt ON rt.id = ri.returnId
-      WHERE rt.branchId = ${branchId} AND rt.status = 'APPROVED' AND ri.\`condition\` = 'SELLABLE' AND rt.decidedAt >= ${start} AND rt.decidedAt < ${end}`),
+    prisma.$queryRaw<{ c: unknown }[]>(Prisma.sql`SELECT SUM(si."unitCost" * si.quantity) AS c FROM sale_items si JOIN sales s ON s.id = si."saleId"
+      WHERE s."branchId" = ${branchId} AND s.status = 'COMPLETED' AND s."completedAt" >= ${start} AND s."completedAt" < ${end}`),
+    prisma.$queryRaw<{ a: unknown; t: unknown; n: unknown }[]>(Prisma.sql`SELECT SUM(r.amount) AS a, SUM(r."taxAmount") AS t, COUNT(*) AS n FROM refunds r JOIN "returns" rt ON rt.id = r."returnId"
+      WHERE rt."branchId" = ${branchId} AND r."processedAt" >= ${start} AND r."processedAt" < ${end}`),
+    prisma.$queryRaw<{ c: unknown }[]>(Prisma.sql`SELECT SUM(ri."unitCost" * ri.quantity) AS c FROM return_items ri JOIN "returns" rt ON rt.id = ri."returnId"
+      WHERE rt."branchId" = ${branchId} AND rt.status = 'APPROVED' AND ri."condition" = 'SELLABLE' AND rt."decidedAt" >= ${start} AND rt."decidedAt" < ${end}`),
     prisma.expense.aggregate({ where: { branchId, voidedAt: null, expenseDate: start }, _sum: { amount: true } }),
     prisma.stockTransfer.findMany({
       where: { AND: [{ OR: [{ fromBranchId: branchId }, { toBranchId: branchId }] },
@@ -116,15 +118,15 @@ export async function dailyReport(branchId: number, date: string) {
 export interface Filters { from: string; to: string; branchId?: number; sellerId?: number; productId?: number; categoryId?: number; paymentMethod?: string }
 
 function saleCond(f: Filters): Prisma.Sql {
-  const p: Prisma.Sql[] = [Prisma.sql`s.status = 'COMPLETED'`, Prisma.sql`s.completedAt >= ${dayStart(f.from)}`, Prisma.sql`s.completedAt < ${dayAfter(f.to)}`];
-  if (f.branchId) p.push(Prisma.sql`s.branchId = ${f.branchId}`);
-  if (f.sellerId) p.push(Prisma.sql`s.sellerId = ${f.sellerId}`);
-  if (f.paymentMethod) p.push(Prisma.sql`EXISTS (SELECT 1 FROM payments pm WHERE pm.saleId = s.id AND pm.status = 'SUCCESSFUL' AND pm.method = ${f.paymentMethod})`);
-  if (f.productId || f.categoryId) p.push(Prisma.sql`EXISTS (SELECT 1 FROM sale_items sx JOIN products px ON px.id = sx.productId WHERE sx.saleId = s.id
-      ${f.productId ? Prisma.sql`AND sx.productId = ${f.productId}` : Prisma.empty} ${f.categoryId ? Prisma.sql`AND px.categoryId = ${f.categoryId}` : Prisma.empty})`);
+  const p: Prisma.Sql[] = [Prisma.sql`s.status = 'COMPLETED'`, Prisma.sql`s."completedAt" >= ${dayStart(f.from)}`, Prisma.sql`s."completedAt" < ${dayAfter(f.to)}`];
+  if (f.branchId) p.push(Prisma.sql`s."branchId" = ${f.branchId}`);
+  if (f.sellerId) p.push(Prisma.sql`s."sellerId" = ${f.sellerId}`);
+  if (f.paymentMethod) p.push(Prisma.sql`EXISTS (SELECT 1 FROM payments pm WHERE pm."saleId" = s.id AND pm.status = 'SUCCESSFUL' AND pm.method = ${f.paymentMethod})`);
+  if (f.productId || f.categoryId) p.push(Prisma.sql`EXISTS (SELECT 1 FROM sale_items sx JOIN products px ON px.id = sx."productId" WHERE sx."saleId" = s.id
+      ${f.productId ? Prisma.sql`AND sx."productId" = ${f.productId}` : Prisma.empty} ${f.categoryId ? Prisma.sql`AND px."categoryId" = ${f.categoryId}` : Prisma.empty})`);
   return Prisma.join(p, " AND ");
 }
-const itemCond = (f: Filters) => Prisma.join([Prisma.sql`1 = 1`, ...(f.productId ? [Prisma.sql`si.productId = ${f.productId}`] : []), ...(f.categoryId ? [Prisma.sql`pr.categoryId = ${f.categoryId}`] : [])], " AND ");
+const itemCond = (f: Filters) => Prisma.join([Prisma.sql`1 = 1`, ...(f.productId ? [Prisma.sql`si."productId" = ${f.productId}`] : []), ...(f.categoryId ? [Prisma.sql`pr."categoryId" = ${f.categoryId}`] : [])], " AND ");
 
 export async function companyReport(f: Filters) {
   const itemLevel = !!(f.productId || f.categoryId);
@@ -133,14 +135,14 @@ export async function companyReport(f: Filters) {
   const notes: string[] = [];
 
   const [byMethod, topProducts, series, sellers] = await Promise.all([
-    prisma.$queryRaw<{ method: string; n: unknown; amt: unknown }[]>(Prisma.sql`SELECT p.method, COUNT(*) AS n, SUM(p.amount) AS amt FROM payments p JOIN sales s ON s.id = p.saleId WHERE p.status = 'SUCCESSFUL' AND ${cond} GROUP BY p.method`),
-    prisma.$queryRaw<{ productId: number; name: string; qty: unknown; rev: unknown }[]>(Prisma.sql`SELECT si.productId, si.productName AS name, SUM(si.quantity) AS qty, SUM(si.lineTotal) AS rev
-      FROM sale_items si JOIN sales s ON s.id = si.saleId JOIN products pr ON pr.id = si.productId WHERE ${cond} AND ${itemCond(f)} GROUP BY si.productId, si.productName ORDER BY qty DESC LIMIT 10`),
+    prisma.$queryRaw<{ method: string; n: unknown; amt: unknown }[]>(Prisma.sql`SELECT p.method, COUNT(*) AS n, SUM(p.amount) AS amt FROM payments p JOIN sales s ON s.id = p."saleId" WHERE p.status = 'SUCCESSFUL' AND ${cond} GROUP BY p.method`),
+    prisma.$queryRaw<{ productId: number; name: string; qty: unknown; rev: unknown }[]>(Prisma.sql`SELECT si."productId", si."productName" AS name, SUM(si.quantity) AS qty, SUM(si."lineTotal") AS rev
+      FROM sale_items si JOIN sales s ON s.id = si."saleId" JOIN products pr ON pr.id = si."productId" WHERE ${cond} AND ${itemCond(f)} GROUP BY si."productId", si."productName" ORDER BY qty DESC LIMIT 10`),
     itemLevel
-      ? prisma.$queryRaw<{ day: Date; rev: unknown; n: unknown }[]>(Prisma.sql`SELECT DATE(s.completedAt) AS day, SUM(si.lineTotal) AS rev, COUNT(DISTINCT s.id) AS n FROM sale_items si JOIN sales s ON s.id = si.saleId JOIN products pr ON pr.id = si.productId
-          WHERE ${cond} AND ${itemCond(f)} GROUP BY DATE(s.completedAt) ORDER BY day`)
-      : prisma.$queryRaw<{ day: Date; rev: unknown; n: unknown }[]>(Prisma.sql`SELECT DATE(s.completedAt) AS day, SUM(s.total - s.taxAmount) AS rev, COUNT(*) AS n FROM sales s WHERE ${cond} GROUP BY DATE(s.completedAt) ORDER BY day`),
-    prisma.$queryRaw<{ sellerId: number; name: string; n: unknown; rev: unknown }[]>(Prisma.sql`SELECT s.sellerId, u.name, COUNT(*) AS n, SUM(s.total - s.taxAmount) AS rev FROM sales s JOIN users u ON u.id = s.sellerId WHERE ${cond} GROUP BY s.sellerId, u.name ORDER BY rev DESC`),
+      ? prisma.$queryRaw<{ day: Date; rev: unknown; n: unknown }[]>(Prisma.sql`SELECT DATE(s."completedAt") AS day, SUM(si."lineTotal") AS rev, COUNT(DISTINCT s.id) AS n FROM sale_items si JOIN sales s ON s.id = si."saleId" JOIN products pr ON pr.id = si."productId"
+          WHERE ${cond} AND ${itemCond(f)} GROUP BY DATE(s."completedAt") ORDER BY day`)
+      : prisma.$queryRaw<{ day: Date; rev: unknown; n: unknown }[]>(Prisma.sql`SELECT DATE(s."completedAt") AS day, SUM(s.total - s."taxAmount") AS rev, COUNT(*) AS n FROM sales s WHERE ${cond} GROUP BY DATE(s."completedAt") ORDER BY day`),
+    prisma.$queryRaw<{ sellerId: number; name: string; n: unknown; rev: unknown }[]>(Prisma.sql`SELECT s."sellerId", u.name, COUNT(*) AS n, SUM(s.total - s."taxAmount") AS rev FROM sales s JOIN users u ON u.id = s."sellerId" WHERE ${cond} GROUP BY s."sellerId", u.name ORDER BY rev DESC`),
   ]);
 
   let byBranch: Record<string, unknown>[];
@@ -149,21 +151,21 @@ export async function companyReport(f: Filters) {
 
   if (itemLevel) {
     notes.push("Product or category filter is on: figures are item lines before discounts and tax. Refunds, expenses and net profit are not shown.");
-    const rows = await prisma.$queryRaw<{ branchId: number; qty: unknown; rev: unknown; cost: unknown }[]>(Prisma.sql`SELECT s.branchId, SUM(si.quantity) AS qty, SUM(si.lineTotal) AS rev, SUM(si.unitCost * si.quantity) AS cost
-      FROM sale_items si JOIN sales s ON s.id = si.saleId JOIN products pr ON pr.id = si.productId WHERE ${cond} AND ${itemCond(f)} GROUP BY s.branchId`);
+    const rows = await prisma.$queryRaw<{ branchId: number; qty: unknown; rev: unknown; cost: unknown }[]>(Prisma.sql`SELECT s."branchId", SUM(si.quantity) AS qty, SUM(si."lineTotal") AS rev, SUM(si."unitCost" * si.quantity) AS cost
+      FROM sale_items si JOIN sales s ON s.id = si."saleId" JOIN products pr ON pr.id = si."productId" WHERE ${cond} AND ${itemCond(f)} GROUP BY s."branchId"`);
     byBranch = branches.map(b => { const r = rows.find(x => x.branchId === b.id); const rev = d(r?.rev), cost = d(r?.cost); return { branchId: b.id, branchName: b.name, units: Number(r?.qty ?? 0), revenue: f2(rev), cogs: f2(cost), grossProfit: f2(rev.sub(cost)) }; });
     const rev = rows.reduce((s, r) => s.add(d(r.rev)), new D(0)), cost = rows.reduce((s, r) => s.add(d(r.cost)), new D(0));
     totals = { units: rows.reduce((n, r) => n + Number(r.qty), 0), revenue: f2(rev), cogs: f2(cost), grossProfit: f2(rev.sub(cost)) };
   } else {
     const [sales, cogs, refunds, returned, expenses] = await Promise.all([
-      prisma.$queryRaw<{ branchId: number; n: unknown; gross: unknown; disc: unknown; tax: unknown; total: unknown }[]>(Prisma.sql`SELECT s.branchId, COUNT(*) AS n, SUM(s.subtotal) AS gross, SUM(s.discountAmount) AS disc, SUM(s.taxAmount) AS tax, SUM(s.total) AS total FROM sales s WHERE ${cond} GROUP BY s.branchId`),
-      prisma.$queryRaw<{ branchId: number; c: unknown }[]>(Prisma.sql`SELECT s.branchId, SUM(si.unitCost * si.quantity) AS c FROM sales s JOIN sale_items si ON si.saleId = s.id WHERE ${cond} GROUP BY s.branchId`),
-      prisma.$queryRaw<{ branchId: number; a: unknown; t: unknown }[]>(Prisma.sql`SELECT rt.branchId, SUM(r.amount) AS a, SUM(r.taxAmount) AS t FROM refunds r JOIN returns rt ON rt.id = r.returnId JOIN sales s ON s.id = r.saleId
-        WHERE r.processedAt >= ${from} AND r.processedAt < ${to} ${f.branchId ? Prisma.sql`AND rt.branchId = ${f.branchId}` : Prisma.empty} ${f.sellerId ? Prisma.sql`AND s.sellerId = ${f.sellerId}` : Prisma.empty}
-        ${f.paymentMethod ? Prisma.sql`AND EXISTS (SELECT 1 FROM payments pm WHERE pm.saleId = s.id AND pm.status = 'SUCCESSFUL' AND pm.method = ${f.paymentMethod})` : Prisma.empty} GROUP BY rt.branchId`),
-      prisma.$queryRaw<{ branchId: number; c: unknown }[]>(Prisma.sql`SELECT rt.branchId, SUM(ri.unitCost * ri.quantity) AS c FROM return_items ri JOIN returns rt ON rt.id = ri.returnId JOIN sales s ON s.id = rt.saleId
-        WHERE rt.status = 'APPROVED' AND ri.\`condition\` = 'SELLABLE' AND rt.decidedAt >= ${from} AND rt.decidedAt < ${to} ${f.branchId ? Prisma.sql`AND rt.branchId = ${f.branchId}` : Prisma.empty} ${f.sellerId ? Prisma.sql`AND s.sellerId = ${f.sellerId}` : Prisma.empty}
-        ${f.paymentMethod ? Prisma.sql`AND EXISTS (SELECT 1 FROM payments pm WHERE pm.saleId = s.id AND pm.status = 'SUCCESSFUL' AND pm.method = ${f.paymentMethod})` : Prisma.empty} GROUP BY rt.branchId`),
+      prisma.$queryRaw<{ branchId: number; n: unknown; gross: unknown; disc: unknown; tax: unknown; total: unknown }[]>(Prisma.sql`SELECT s."branchId", COUNT(*) AS n, SUM(s.subtotal) AS gross, SUM(s."discountAmount") AS disc, SUM(s."taxAmount") AS tax, SUM(s.total) AS total FROM sales s WHERE ${cond} GROUP BY s."branchId"`),
+      prisma.$queryRaw<{ branchId: number; c: unknown }[]>(Prisma.sql`SELECT s."branchId", SUM(si."unitCost" * si.quantity) AS c FROM sales s JOIN sale_items si ON si."saleId" = s.id WHERE ${cond} GROUP BY s."branchId"`),
+      prisma.$queryRaw<{ branchId: number; a: unknown; t: unknown }[]>(Prisma.sql`SELECT rt."branchId", SUM(r.amount) AS a, SUM(r."taxAmount") AS t FROM refunds r JOIN "returns" rt ON rt.id = r."returnId" JOIN sales s ON s.id = r."saleId"
+        WHERE r."processedAt" >= ${from} AND r."processedAt" < ${to} ${f.branchId ? Prisma.sql`AND rt."branchId" = ${f.branchId}` : Prisma.empty} ${f.sellerId ? Prisma.sql`AND s."sellerId" = ${f.sellerId}` : Prisma.empty}
+        ${f.paymentMethod ? Prisma.sql`AND EXISTS (SELECT 1 FROM payments pm WHERE pm."saleId" = s.id AND pm.status = 'SUCCESSFUL' AND pm.method = ${f.paymentMethod})` : Prisma.empty} GROUP BY rt."branchId"`),
+      prisma.$queryRaw<{ branchId: number; c: unknown }[]>(Prisma.sql`SELECT rt."branchId", SUM(ri."unitCost" * ri.quantity) AS c FROM return_items ri JOIN "returns" rt ON rt.id = ri."returnId" JOIN sales s ON s.id = rt."saleId"
+        WHERE rt.status = 'APPROVED' AND ri."condition" = 'SELLABLE' AND rt."decidedAt" >= ${from} AND rt."decidedAt" < ${to} ${f.branchId ? Prisma.sql`AND rt."branchId" = ${f.branchId}` : Prisma.empty} ${f.sellerId ? Prisma.sql`AND s."sellerId" = ${f.sellerId}` : Prisma.empty}
+        ${f.paymentMethod ? Prisma.sql`AND EXISTS (SELECT 1 FROM payments pm WHERE pm."saleId" = s.id AND pm.status = 'SUCCESSFUL' AND pm.method = ${f.paymentMethod})` : Prisma.empty} GROUP BY rt."branchId"`),
       prisma.expense.groupBy({ by: ["branchId"], where: { voidedAt: null, expenseDate: { gte: from, lt: to }, ...(f.branchId && { branchId: f.branchId }) }, _sum: { amount: true } }),
     ]);
     const showExpenses = !f.sellerId && !f.paymentMethod;
@@ -185,8 +187,12 @@ export async function companyReport(f: Filters) {
 
   // Inventory position (a snapshot of now, not filtered by date)
   const inv = await prisma.$queryRaw<{ branchId: number; units: unknown; dmg: unknown; value: unknown; outc: unknown; lowc: unknown }[]>(Prisma.sql`
-    SELECT bi.branchId, SUM(bi.quantity) AS units, SUM(bi.damagedQty) AS dmg, SUM(bi.quantity * p.costPrice) AS value, SUM(bi.quantity = 0) AS outc, SUM(bi.quantity > 0 AND bi.quantity <= p.minStockLevel) AS lowc
-    FROM branch_inventory bi JOIN products p ON p.id = bi.productId ${f.branchId ? Prisma.sql`WHERE bi.branchId = ${f.branchId}` : Prisma.empty} GROUP BY bi.branchId`);
+    SELECT bi."branchId", SUM(bi.quantity) AS units, SUM(bi."damagedQty") AS dmg, SUM(bi.quantity * p."costPrice") AS value,
+           COUNT(*) FILTER (WHERE bi.quantity = 0) AS outc,
+           COUNT(*) FILTER (WHERE bi.quantity > 0 AND bi.quantity <= p."minStockLevel") AS lowc
+    FROM branch_inventory bi JOIN products p ON p.id = bi."productId"
+    ${f.branchId ? Prisma.sql`WHERE bi."branchId" = ${f.branchId}` : Prisma.empty}
+    GROUP BY bi."branchId"`);
   const transit = await inTransitTotals();
   const invBranches = branches.map(b => { const r = inv.find(x => x.branchId === b.id); return { branchId: b.id, branchName: b.name, units: Number(r?.units ?? 0), damaged: Number(r?.dmg ?? 0), value: f2(d(r?.value)), outOfStock: Number(r?.outc ?? 0), lowStock: Number(r?.lowc ?? 0) }; });
   const invUnits = invBranches.reduce((n, b) => n + b.units + b.damaged, 0);
