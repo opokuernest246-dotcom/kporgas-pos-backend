@@ -19,7 +19,7 @@ const money2 = (v: unknown) => new Prisma.Decimal(String(v ?? 0)).toFixed(2);
 
 interface Row {
   id: number; branchId: number; branchName: string; productId: number; productName: string; categoryName: string;
-  quantity: number; reservedQty: number; damagedQty: number; minStockLevel: number; isActive: number;
+  quantity: number; reservedQty: number; damagedQty: number; minStockLevel: number; isActive: boolean;
   costPrice: Prisma.Decimal; sellingPrice: Prisma.Decimal;
 }
 
@@ -35,22 +35,22 @@ inventoryRouter.get("/", asyncHandler(async (req, res) => {
   const branchId = isManager ? q.branchId : (user.branchId ?? -1);
 
   const where: Prisma.Sql[] = [];
-  if (branchId) where.push(Prisma.sql`bi.branchId = ${branchId}`);
+  if (branchId) where.push(Prisma.sql`bi."branchId" = ${branchId}`);
   if (q.search) where.push(Prisma.sql`p.name LIKE ${"%" + q.search + "%"}`);
-  if (q.categoryId) where.push(Prisma.sql`p.categoryId = ${q.categoryId}`);
+  if (q.categoryId) where.push(Prisma.sql`p."categoryId" = ${q.categoryId}`);
   if (q.status === "out") where.push(Prisma.sql`bi.quantity = 0`);
-  if (q.status === "low") where.push(Prisma.sql`bi.quantity > 0 AND bi.quantity <= p.minStockLevel`);
-  if (!isManager) where.push(Prisma.sql`p.isActive = 1`);
+  if (q.status === "low") where.push(Prisma.sql`bi.quantity > 0 AND bi.quantity <= p."minStockLevel"`);
+  if (!isManager) where.push(Prisma.sql`p."isActive" = TRUE`);
   const whereSql = where.length ? Prisma.sql`WHERE ${Prisma.join(where, " AND ")}` : Prisma.empty;
   const from = Prisma.sql`FROM branch_inventory bi
-    JOIN products p ON p.id = bi.productId JOIN branches b ON b.id = bi.branchId JOIN categories c ON c.id = p.categoryId`;
+    JOIN products p ON p.id = bi."productId" JOIN branches b ON b.id = bi."branchId" JOIN categories c ON c.id = p."categoryId"`;
 
   const [[count], rows] = await Promise.all([
     prisma.$queryRaw<{ n: bigint }[]>(Prisma.sql`SELECT COUNT(*) AS n ${from} ${whereSql}`),
     prisma.$queryRaw<Row[]>(Prisma.sql`
-      SELECT bi.id, bi.branchId, b.name AS branchName, bi.productId, p.name AS productName, c.name AS categoryName,
-             bi.quantity, bi.reservedQty, bi.damagedQty, p.minStockLevel, p.isActive, p.costPrice, p.sellingPrice
-      ${from} ${whereSql} ORDER BY p.name ASC, bi.branchId ASC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`),
+      SELECT bi.id, bi."branchId", b.name AS "branchName", bi."productId", p.name AS "productName", c.name AS "categoryName",
+             bi.quantity, bi."reservedQty", bi."damagedQty", p."minStockLevel", p."isActive", p."costPrice", p."sellingPrice"
+      ${from} ${whereSql} ORDER BY p.name ASC, bi."branchId" ASC LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`),
   ]);
 
   const items = rows.map(r => {
@@ -68,12 +68,19 @@ inventoryRouter.get("/", asyncHandler(async (req, res) => {
 
 // Company and per-branch totals. Valuation = sellable units x current cost price (damaged units excluded).
 inventoryRouter.get("/summary", requireRole("MANAGER"), asyncHandler(async (_req, res) => {
-  const rows = await prisma.$queryRaw<{ branchId: number; branchName: string; units: unknown; damaged: unknown; value: unknown; outCount: unknown; lowCount: unknown }[]>(Prisma.sql`
-    SELECT bi.branchId, b.name AS branchName, SUM(bi.quantity) AS units, SUM(bi.damagedQty) AS damaged,
-           SUM(bi.quantity * p.costPrice) AS value,
-           SUM(bi.quantity = 0) AS outCount, SUM(bi.quantity > 0 AND bi.quantity <= p.minStockLevel) AS lowCount
-    FROM branch_inventory bi JOIN products p ON p.id = bi.productId JOIN branches b ON b.id = bi.branchId
-    GROUP BY bi.branchId, b.name ORDER BY bi.branchId`);
+  const rows = await prisma.$queryRaw<{
+    branchId: number; branchName: string; units: unknown; damaged: unknown; value: unknown; outCount: unknown; lowCount: unknown;
+  }[]>(Prisma.sql`
+    SELECT bi."branchId", b.name AS "branchName",
+           SUM(bi.quantity) AS units, SUM(bi."damagedQty") AS damaged,
+           SUM(bi.quantity * p."costPrice") AS value,
+           COUNT(*) FILTER (WHERE bi.quantity = 0) AS "outCount",
+           COUNT(*) FILTER (WHERE bi.quantity > 0 AND bi.quantity <= p."minStockLevel") AS "lowCount"
+    FROM branch_inventory bi
+    JOIN products p ON p.id = bi."productId"
+    JOIN branches b ON b.id = bi."branchId"
+    GROUP BY bi."branchId", b.name
+    ORDER BY bi."branchId"`);
   const branches = rows.map(r => ({ branchId: r.branchId, branchName: r.branchName, units: num(r.units), damaged: num(r.damaged),
     value: money2(r.value), outOfStock: num(r.outCount), lowStock: num(r.lowCount) }));
   const total = branches.reduce((a, b) => ({
@@ -85,7 +92,6 @@ inventoryRouter.get("/summary", requireRole("MANAGER"), asyncHandler(async (_req
   res.json({ total: { ...total, value: total.value.toFixed(2), inTransitUnits: transit.units, inTransitValue: transit.value,
     companyUnits: total.units + total.damaged + transit.units, companyValue: total.value.add(transit.value).toFixed(2) }, branches });
 }));
-
 // Product x branch comparison.
 inventoryRouter.get("/matrix", requireRole("MANAGER"), asyncHandler(async (req, res) => {
   const { page, pageSize } = pageQuery.parse(req.query);

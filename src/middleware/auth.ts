@@ -14,7 +14,7 @@ export async function attachSession(req: Request, _res: Response, next: NextFunc
     if (typeof token !== "string" || token.length < 20) return next();
     const s = await prisma.session.findUnique({
       where: { tokenHash: hashToken(token) },
-      include: { user: true },
+      include: { user: true }
     });
     if (!s) return next();
     if (s.expiresAt < new Date() || !s.user.isActive) {
