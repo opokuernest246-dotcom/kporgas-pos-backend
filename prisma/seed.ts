@@ -5,7 +5,7 @@ import argon2 from "argon2";
 const prisma = new PrismaClient();
 
 async function syncUsersSequence(): Promise<void> {
-  await prisma.$executeRawUnsafe(`
+  await prisma.$queryRawUnsafe(`
     SELECT setval(
       pg_get_serial_sequence('users', 'id'),
       COALESCE((SELECT MAX(id) FROM users), 1),

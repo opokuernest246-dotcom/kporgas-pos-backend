@@ -14,8 +14,8 @@ async function lowStockCrossing(tx: Tx, p: { branchId: number; productId: number
 /** Locks the branch/product stock row (SELECT ... FOR UPDATE). Returns undefined when no row exists. */
 export async function lockStock(tx: Tx, branchId: number, productId: number): Promise<LockedStock | undefined> {
   const rows = await tx.$queryRaw<LockedStock[]>(Prisma.sql`
-    SELECT id, quantity, reservedQty FROM branch_inventory
-    WHERE branchId = ${branchId} AND productId = ${productId} FOR UPDATE`);
+    SELECT id, quantity, "reservedQty" FROM branch_inventory
+    WHERE "branchId" = ${branchId} AND "productId" = ${productId} FOR UPDATE`);
   return rows[0];
 }
 

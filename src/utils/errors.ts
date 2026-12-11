@@ -8,3 +8,4 @@ export const forbidden = (msg = "You do not have permission to do this.") => new
 export const notFound = (what = "Record") => new AppError(404, "NOT_FOUND", `${what} not found.`);
 export const conflict = (msg: string) => new AppError(409, "CONFLICT", msg);
 export const badRequest = (msg: string) => new AppError(400, "BAD_REQUEST", msg);
+ 

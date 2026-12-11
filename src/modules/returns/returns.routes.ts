@@ -99,7 +99,7 @@ returnsRouter.post("/:returnId/approve", requireRole("MANAGER"), validateBody(ap
   const b = req.body as z.infer<typeof approveSchema>;
 
   const out = await prisma.$transaction(async tx => {
-    const head = await tx.$queryRaw<{ status: string; saleId: number }[]>(Prisma.sql`SELECT status, saleId FROM returns WHERE id = ${id} FOR UPDATE`);
+    const head = await tx.$queryRaw<{ status: string; saleId: number }[]>(Prisma.sql`SELECT status, "saleId" FROM "returns" WHERE id = ${id} FOR UPDATE`);
     if (!head[0]) throw notFound("Return");
     if (head[0].status !== "REQUESTED") throw conflict("This return has already been decided.");
     await tx.$queryRaw(Prisma.sql`SELECT id FROM sales WHERE id = ${head[0].saleId} FOR UPDATE`);
@@ -152,7 +152,7 @@ returnsRouter.post("/:returnId/approve", requireRole("MANAGER"), validateBody(ap
 returnsRouter.post("/:returnId/reject", requireRole("MANAGER"), validateBody(z.object({ reason: z.string().trim().min(3).max(255) })), asyncHandler(async (req, res) => {
   const id = Number(req.params.returnId);
   await prisma.$transaction(async tx => {
-    const head = await tx.$queryRaw<{ status: string }[]>(Prisma.sql`SELECT status FROM returns WHERE id = ${id} FOR UPDATE`);
+    const head = await tx.$queryRaw<{ status: string }[]>(Prisma.sql`SELECT status FROM "returns" WHERE id = ${id} FOR UPDATE`);
     if (!head[0]) throw notFound("Return");
     if (head[0].status !== "REQUESTED") throw conflict("This return has already been decided.");
     await tx.saleReturn.update({ where: { id }, data: { status: "REJECTED", decidedById: req.auth!.user.id, decidedAt: new Date(), decisionNote: req.body.reason } });
