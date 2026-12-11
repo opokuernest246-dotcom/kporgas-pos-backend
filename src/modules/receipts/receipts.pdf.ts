@@ -4,7 +4,7 @@ import type { ReceiptData } from "./receipts.service.js";
 
 /** 80mm-wide receipt. Helvetica has no cedi sign, so amounts are written as GHS. */
 export function streamReceiptPdf(r: ReceiptData, res: Response) {
-  const height = 230 + r.items.length * 28 + r.payments.length * 26 + (Number(r.discountAmount) > 0 ? 14 : 0) + (r.taxName ? 14 : 0);
+  const height = 252 + r.items.length * 28 + r.payments.length * 26 + (Number(r.discountAmount) > 0 ? 14 : 0) + (r.taxName ? 14 : 0);
   const doc = new PDFDocument({ size: [226, height], margin: 14 });
   res.setHeader("Content-Type", "application/pdf");
   res.setHeader("Content-Disposition", `inline; filename="${r.receiptNumber}.pdf"`);
@@ -39,5 +39,7 @@ export function streamReceiptPdf(r: ReceiptData, res: Response) {
     if (p.change && Number(p.change) > 0) row("Change", p.change);
   }
   doc.moveDown(0.8).font("Helvetica").fontSize(9).text("Thank you for shopping with us!", 14, doc.y, { align: "center", width: 198 });
+  doc.moveDown(0.4).fontSize(8).text("Made by Ernest Devs", 14, doc.y, { align: "center", width: 198 });
+  doc.text("+233595916015", 14, doc.y, { align: "center", width: 198 });
   doc.end();
 }

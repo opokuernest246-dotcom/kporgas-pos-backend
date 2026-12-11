@@ -48,7 +48,7 @@ export function buildReceiptSms(r: ReceiptData): string {
   if (r.taxName) out.push(`${ascii(r.taxName)} ${r.taxAmount}${r.taxMode === "INCLUSIVE" ? " (incl)" : ""}`);
   out.push(`TOTAL GHS ${r.total}`);
   if (pay) out.push(`Paid: ${ascii(pay.label)}${pay.change && Number(pay.change) > 0 ? ` Change ${pay.change}` : ""}`);
-  out.push(`Served by ${ascii(r.sellerName)}`, "Thank you!");
+  out.push(`Served by ${ascii(r.sellerName)}`, "Thank you!", "Made by Ernest Devs", "+233595916015");
   return out.join("\n");
 }
 
