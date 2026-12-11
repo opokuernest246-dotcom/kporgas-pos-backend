@@ -2,7 +2,12 @@ import ExcelJS from "exceljs";
 import type { Response } from "express";
 import PDFDocument from "pdfkit";
 
-export interface Section { title: string; columns: { header: string; key: string; width?: number }[]; rows: Record<string, string | number | null>[] }
+export interface Section {
+  title: string;
+  columns: { header: string; key: string; width?: number }[];
+  rows: Record<string, string | number | null>[];
+  pdfLayout?: "records";
+}
 
 /** One export path for every report, so Excel and PDF always show the same numbers. */
 export async function sendExport(res: Response, format: "xlsx" | "pdf", filename: string, title: string, sections: Section[]) {
@@ -29,6 +34,21 @@ export async function sendExport(res: Response, format: "xlsx" | "pdf", filename
   const width = doc.page.width - 60;
   for (const s of sections) {
     doc.moveDown(0.8).font("Helvetica-Bold").fontSize(11).text(s.title);
+    if (s.pdfLayout === "records") {
+      if (s.rows.length === 0) {
+        doc.font("Helvetica").fontSize(8).text("No data");
+        continue;
+      }
+      for (const row of s.rows) {
+        const text = s.columns.map(c => `${c.header}: ${String(row[c.key] ?? "")}`).join("\n");
+        doc.font("Helvetica").fontSize(8);
+        const rowHeight = doc.heightOfString(text, { width, lineGap: 2 });
+        if (doc.y + rowHeight > doc.page.height - 50) doc.addPage();
+        doc.text(text, 30, doc.y, { width, lineGap: 2 });
+        doc.moveDown(0.6);
+      }
+      continue;
+    }
     const cw = width / s.columns.length;
     const line = (cells: string[], bold: boolean) => {
       if (doc.y > doc.page.height - 50) doc.addPage();

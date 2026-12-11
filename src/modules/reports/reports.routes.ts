@@ -8,6 +8,7 @@ import { audit } from "../../utils/audit.js";
 import { badRequest, conflict, notFound } from "../../utils/errors.js";
 import { exportFormat, sendExport, type Section } from "./export.js";
 import { companyReport, dailyReport, dayStart, todayStr, type Filters } from "./reports.service.js";
+import { stockAudit, type StockAuditFilters } from "./stock-audit.service.js";
 
 export const reportsRouter = Router();
 reportsRouter.use(requireRole("MANAGER"));
@@ -25,6 +26,63 @@ const toFilters = (q: z.infer<typeof filterQuery>): Filters => {
 };
 
 reportsRouter.get("/company", asyncHandler(async (req, res) => { res.json(await companyReport(toFilters(filterQuery.parse(req.query)))); }));
+
+const stockAuditDay = day.refine(value => {
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === value;
+}, "Enter a valid calendar date.");
+const stockAuditQuery = z.object({
+  from: stockAuditDay.optional(), to: stockAuditDay.optional(),
+  branchId: z.coerce.number().int().positive().optional(), categoryId: z.coerce.number().int().positive().optional(),
+  search: z.string().trim().max(120).optional(),
+  page: z.coerce.number().int().min(1).default(1), pageSize: z.coerce.number().int().min(1).max(100).default(20),
+});
+const toStockAuditFilters = (q: z.infer<typeof stockAuditQuery>): StockAuditFilters => {
+  const f = { ...q, from: q.from ?? monthStart(), to: q.to ?? todayStr() };
+  if (f.from > f.to) throw badRequest("The start date must be on or before the end date.");
+  return f;
+};
+
+reportsRouter.get("/stock-audit", asyncHandler(async (req, res) => {
+  res.json(await stockAudit(toStockAuditFilters(stockAuditQuery.parse(req.query))));
+}));
+
+reportsRouter.get("/stock-audit/export", asyncHandler(async (req, res) => {
+  const filters = toStockAuditFilters(stockAuditQuery.parse(req.query));
+  const format = exportFormat(req.query.format);
+  const first = await stockAudit({ ...filters, page: 1, pageSize: 100 });
+  const rows = [...first.rows];
+  const productTotals = [...first.productTotals];
+  for (let page = 2; page <= first.totalPages; page++) {
+    const next = await stockAudit({ ...filters, page, pageSize: 100 });
+    rows.push(...next.rows);
+    productTotals.push(...next.productTotals);
+  }
+  const exportRows = rows.map(row => ({
+    ...row, matchesLive: row.matchesLive === null ? "n/a" : row.matchesLive ? "Yes" : "No",
+  }));
+  const columns = [
+    { header: "Branch", key: "branchName" }, { header: "Product", key: "productName", width: 28 },
+    { header: "Category", key: "categoryName" }, { header: "Opening", key: "opening" },
+    { header: "Supplier received", key: "supplierReceived" }, { header: "From branches", key: "fromOtherBranches" },
+    { header: "Returns", key: "sellableReturns" }, { header: "Other additions", key: "otherAdditions" },
+    { header: "Sold", key: "sold" }, { header: "Sent out", key: "transferredOut" },
+    { header: "Other deductions", key: "otherDeductions" }, { header: "Closing", key: "closing" },
+    { header: "Left now", key: "leftNow" }, { header: "Reserved", key: "reservedQty" },
+    { header: "Damaged", key: "damagedQty" }, { header: "In transit", key: "unitsInTransit" },
+    { header: "Cost price", key: "costPrice" }, { header: "Value at cost", key: "valueAtCost" },
+    { header: "Matches live", key: "matchesLive" },
+  ];
+  await sendExport(res, format, `stock-audit-${filters.from}-to-${filters.to}`,
+    `Stock audit ${filters.from} to ${filters.to}`, [
+      { title: "By branch and product", columns, rows: exportRows, pdfLayout: format === "pdf" ? "records" : undefined },
+      { title: "Company by product", columns: [
+        { header: "Product", key: "productName", width: 28 }, { header: "Category", key: "categoryName" },
+        { header: "Sold", key: "sold" }, { header: "Left now", key: "leftNow" },
+        { header: "In transit", key: "unitsInTransit" }, { header: "Value at cost", key: "valueAtCost" },
+      ], rows: productTotals, pdfLayout: format === "pdf" ? "records" : undefined },
+    ]);
+}));
 
 reportsRouter.get("/company/export", asyncHandler(async (req, res) => {
   const r = await companyReport(toFilters(filterQuery.parse(req.query)));

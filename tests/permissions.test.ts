@@ -12,7 +12,8 @@ let seller: ReturnType<typeof request.agent>;
 const MANAGER_GET = [
   "/api/manager/overview", "/api/users", "/api/inventory/summary", "/api/inventory/matrix", "/api/inventory/movements", "/api/suppliers", "/api/purchases",
   "/api/sms-logs", "/api/payments", "/api/expenses", "/api/expenses/export", "/api/reports/company", "/api/reports/company/export", "/api/reports/dashboard",
-  "/api/reports/daily?branchId=1", "/api/reports/daily/closings", "/api/transfers/summary", "/api/settings/tax", "/api/settings/payment-methods",
+  "/api/reports/daily?branchId=1", "/api/reports/daily/closings", "/api/reports/stock-audit", "/api/reports/stock-audit/export",
+  "/api/transfers/summary", "/api/settings/tax", "/api/settings/payment-methods",
 ];
 const MANAGER_POST = [
   "/api/branches", "/api/users", "/api/categories", "/api/products", "/api/discount-rules", "/api/suppliers", "/api/purchases", "/api/purchases/1/receive",

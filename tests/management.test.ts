@@ -100,11 +100,13 @@ describe("categories, products and centralized pricing", () => {
 
   it("makes the product searchable by Sellers and hides cost price", async () => {
     const s = await agentFor("m-seller@test.local", SELLER_PW);
-    const r = await s.get("/api/products?search=zzt wid");
-    expect(r.status).toBe(200);
-    expect(r.body.products).toHaveLength(1);
-    expect(r.body.products[0].sellingPrice).toBe("12.5");
-    expect(r.body.products[0]).not.toHaveProperty("costPrice");
+    for (const search of ["zzt wid", "ZZT WID"]) {
+      const r = await s.get(`/api/products?search=${encodeURIComponent(search)}`);
+      expect(r.status).toBe(200);
+      expect(r.body.products).toHaveLength(1);
+      expect(r.body.products[0].sellingPrice).toBe("12.5");
+      expect(r.body.products[0]).not.toHaveProperty("costPrice");
+    }
   });
 
   it("forbids Sellers from changing prices", async () => {

@@ -32,7 +32,7 @@ productsRouter.get("/", asyncHandler(async (req, res) => {
   const q = listProductsQuery.parse(req.query);
   const status = isManager ? q.status : "active";
   const where: Prisma.ProductWhereInput = {
-    ...(q.search && { name: { contains: q.search } }),
+    ...(q.search && { name: { contains: q.search, mode: "insensitive" } }),
     ...(q.categoryId && { categoryId: q.categoryId }),
     ...(status !== "all" && { isActive: status === "active" }),
     ...(!isManager && { category: { isActive: true } }),
