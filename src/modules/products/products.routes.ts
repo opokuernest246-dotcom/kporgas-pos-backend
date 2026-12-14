@@ -13,7 +13,7 @@ export const productsRouter = Router();
 productsRouter.use(requireAuth);
 
 const select = {
-  id: true, name: true, description: true, categoryId: true, costPrice: true, sellingPrice: true,
+  id: true, name: true, categoryId: true, costPrice: true, sellingPrice: true,
   minStockLevel: true, isActive: true, createdAt: true, updatedAt: true,
   category: { select: { id: true, name: true } },
 } as const;

@@ -116,7 +116,6 @@ model Category {
 model Product {
   id            Int      @id @default(autoincrement())
   name          String   @db.VarChar(190)
-  description   String?  @db.Text
   categoryId    Int
   costPrice     Decimal  @db.Decimal(12, 2)
   sellingPrice  Decimal  @db.Decimal(12, 2)
@@ -577,7 +576,6 @@ model Expense {
   id           Int             @id @default(autoincrement())
   branchId     Int
   category     ExpenseCategory
-  description  String          @db.VarChar(255)
   amount       Decimal         @db.Decimal(12, 2)
   expenseDate  DateTime        @db.Date
   reference    String?         @db.VarChar(80)

@@ -3,7 +3,6 @@ import { money } from "../../utils/money.js";
 
 const base = {
   name: z.string().trim().min(2).max(190),
-  description: z.string().trim().max(2000).transform(v => (v === "" ? null : v)).nullable().optional(),
   categoryId: z.number().int().positive(),
   costPrice: money,
   sellingPrice: money.refine(v => Number(v) > 0, "Selling price must be greater than 0."),

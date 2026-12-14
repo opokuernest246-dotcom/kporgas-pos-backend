@@ -18,7 +18,7 @@ const CATEGORIES = ["TRANSPORTATION", "ELECTRICITY", "RENT", "REPAIRS", "SALARIE
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD.");
 const text = (n: number) => z.string().trim().max(n).transform(v => (v === "" ? null : v)).nullable().optional();
 const base = z.object({
-  category: z.enum(CATEGORIES), description: z.string().trim().min(2).max(255),
+  category: z.enum(CATEGORIES),
   amount: money.refine(v => Number(v) > 0, "Amount must be above 0."), expenseDate: day, reference: text(80), notes: text(500),
 });
 const createSchema = base.extend({ branchId: z.number().int().positive() });
@@ -31,7 +31,7 @@ const whereOf = (q: z.infer<typeof query>): Prisma.ExpenseWhereInput => ({
   ...(q.includeVoided !== "true" && { voidedAt: null }),
 });
 const present = (e: Prisma.ExpenseGetPayload<{ include: { branch: { select: { name: true } } } }>) => ({
-  id: e.id, branchId: e.branchId, branchName: e.branch.name, category: e.category, description: e.description, amount: e.amount.toFixed(2),
+  id: e.id, branchId: e.branchId, branchName: e.branch.name, category: e.category, amount: e.amount.toFixed(2),
   expenseDate: e.expenseDate.toISOString().slice(0, 10), reference: e.reference, notes: e.notes, voided: !!e.voidedAt, voidReason: e.voidReason, createdAt: e.createdAt,
 });
 const inc = { branch: { select: { name: true } } } as const;
@@ -56,10 +56,10 @@ expensesRouter.get("/export", asyncHandler(async (req, res) => {
   const rows = await prisma.expense.findMany({ where: whereOf(q), include: inc, orderBy: [{ expenseDate: "asc" }, { id: "asc" }], take: 5000 });
   const total = rows.filter(r => !r.voidedAt).reduce((s, r) => s.add(r.amount), new Prisma.Decimal(0));
   await sendExport(res, exportFormat(req.query.format), "expenses", "Expense report", [
-    { title: "Expenses", columns: [{ header: "Date", key: "date", width: 12 }, { header: "Branch", key: "branch" }, { header: "Category", key: "category" }, { header: "Description", key: "description", width: 34 },
-        { header: "Reference", key: "reference" }, { header: "Amount (GHS)", key: "amount", width: 14 }, { header: "Voided", key: "voided", width: 8 }],
-      rows: [...rows.map(r => ({ date: r.expenseDate.toISOString().slice(0, 10), branch: r.branch.name, category: r.category, description: r.description, reference: r.reference, amount: r.amount.toFixed(2), voided: r.voidedAt ? "yes" : "" })),
-        { date: "", branch: "", category: "", description: "TOTAL (excluding voided)", reference: "", amount: total.toFixed(2), voided: "" }] },
+    { title: "Expenses", columns: [{ header: "Date", key: "date", width: 12 }, { header: "Branch", key: "branch" }, { header: "Category", key: "category" },
+        { header: "Notes", key: "notes", width: 34 }, { header: "Reference", key: "reference" }, { header: "Amount (GHS)", key: "amount", width: 14 }, { header: "Voided", key: "voided", width: 8 }],
+      rows: [...rows.map(r => ({ date: r.expenseDate.toISOString().slice(0, 10), branch: r.branch.name, category: r.category, notes: r.notes, reference: r.reference, amount: r.amount.toFixed(2), voided: r.voidedAt ? "yes" : "" })),
+        { date: "", branch: "", category: "", notes: "TOTAL (excluding voided)", reference: "", amount: total.toFixed(2), voided: "" }] },
   ]);
 }));
 
@@ -80,7 +80,7 @@ expensesRouter.patch("/:expenseId", validateBody(updateSchema), asyncHandler(asy
   const b = req.body as z.infer<typeof updateSchema>;
   const e = await prisma.expense.update({ where: { id }, data: { ...b, ...(b.expenseDate && { expenseDate: new Date(`${b.expenseDate}T00:00:00.000Z`) }) }, include: inc });
   await audit({ userId: req.auth!.user.id, action: "EXPENSE_UPDATED", entity: "expense", entityId: id,
-    metadata: { before: { amount: before.amount.toFixed(2), category: before.category, description: before.description }, after: { amount: e.amount.toFixed(2), category: e.category, description: e.description } }, ip: req.ip });
+    metadata: { before: { amount: before.amount.toFixed(2), category: before.category }, after: { amount: e.amount.toFixed(2), category: e.category } }, ip: req.ip });
   res.json({ expense: present(e) });
 }));
 
