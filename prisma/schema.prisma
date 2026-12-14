@@ -209,7 +209,6 @@ model StockMovement {
   type           StockMovementType
   quantityChange Int
   balanceAfter   Int
-  reason         String?           @db.VarChar(255)
   referenceType  String?           @db.VarChar(30)
   referenceId    String?           @db.VarChar(40)
   createdById    Int?
@@ -519,12 +518,10 @@ model StockTransfer {
   fromBranchId     Int
   toBranchId       Int
   status           TransferStatus @default(PENDING_APPROVAL)
-  reason           String         @db.VarChar(255)
   requestedById    Int
   approvedById     Int?
   dispatchedById   Int?
   receivedById     Int?
-  rejectionReason  String?        @db.VarChar(255)
   discrepancyNotes String?        @db.Text
   requestedAt      DateTime       @default(now())
   approvedAt       DateTime?
@@ -582,7 +579,6 @@ model Expense {
   notes        String?         @db.VarChar(500)
   recordedById Int
   voidedAt     DateTime?
-  voidReason   String?         @db.VarChar(255)
   createdAt    DateTime        @default(now())
   updatedAt    DateTime        @updatedAt
 
@@ -609,7 +605,6 @@ model SaleReturn {
   saleId        Int
   branchId      Int
   status        ReturnStatus @default(REQUESTED)
-  reason        String       @db.VarChar(255)
   requestedById Int
   decidedById   Int?
   decisionNote  String?      @db.VarChar(255)

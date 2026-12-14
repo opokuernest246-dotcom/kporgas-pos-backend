@@ -25,7 +25,7 @@ async function present(rows: Full[]) {
   const ids = [...new Set(rows.flatMap(r => [r.requestedById, r.decidedById]).filter((x): x is number => !!x))];
   const names = new Map((await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } })).map(u => [u.id, u.name]));
   return rows.map(r => ({
-    id: r.id, saleId: r.saleId, saleNumber: r.sale.saleNumber, saleTotal: r.sale.total.toFixed(2), branch: r.branch, status: r.status, reason: r.reason,
+    id: r.id, saleId: r.saleId, saleNumber: r.sale.saleNumber, saleTotal: r.sale.total.toFixed(2), branch: r.branch, status: r.status,
     requestedBy: names.get(r.requestedById) ?? null, decidedBy: r.decidedById ? names.get(r.decidedById) ?? null : null, decisionNote: r.decisionNote,
     requestedAt: r.requestedAt, decidedAt: r.decidedAt,
     items: r.items.map(i => ({ id: i.id, saleItemId: i.saleItemId, productName: i.product.name, quantity: i.quantity, condition: i.condition, unitPrice: i.unitPrice.toFixed(2), lineRefund: i.lineRefund?.toFixed(2) ?? null })),
@@ -34,7 +34,7 @@ async function present(rows: Full[]) {
 }
 
 const createSchema = z.object({
-  saleId: z.number().int().positive(), reason: z.string().trim().min(3).max(255),
+  saleId: z.number().int().positive(),
   items: z.array(z.object({ saleItemId: z.number().int().positive(), quantity: z.number().int().min(1).max(10_000), condition: z.enum(["SELLABLE", "DAMAGED"]).default("SELLABLE") })).min(1)
     .refine(v => new Set(v.map(i => i.saleItemId)).size === v.length, "Each item can appear only once."),
 });
@@ -81,7 +81,7 @@ returnsRouter.post("/", validateBody(createSchema), asyncHandler(async (req, res
       if (l.quantity > left) throw conflict(`Only ${left} of ${si.productName} can still be returned.`);
       return { saleItemId: si.id, productId: si.productId, quantity: l.quantity, condition: l.condition, unitPrice: si.unitPrice, unitCost: si.unitCost };
     });
-    return tx.saleReturn.create({ data: { saleId: sale.id, branchId: sale.branchId, reason: b.reason, requestedById: user.id, items: { create: lines } }, include });
+    return tx.saleReturn.create({ data: { saleId: sale.id, branchId: sale.branchId, requestedById: user.id, items: { create: lines } }, include });
   });
   await audit({ userId: user.id, action: "RETURN_REQUESTED", entity: "return", entityId: ret.id, metadata: { saleId: b.saleId, items: b.items }, ip: req.ip });
   res.status(201).json({ return: (await present([ret]))[0] });
@@ -133,7 +133,7 @@ returnsRouter.post("/:returnId/approve", requireRole("MANAGER"), validateBody(ap
     for (const l of [...lines].sort((x, y) => x.it.productId - y.it.productId)) {
       const condition = condOf(l.it);
       if (condition === "SELLABLE") {
-        await applyStockChange(tx, { branchId: ret.branchId, productId: l.it.productId, delta: l.it.quantity, type: "RETURN", userId: user.id, referenceType: "return", referenceId: id, reason: `Return for sale ${sale.saleNumber}` });
+        await applyStockChange(tx, { branchId: ret.branchId, productId: l.it.productId, delta: l.it.quantity, type: "RETURN", userId: user.id, referenceType: "return", referenceId: id });
       } else {
         await tx.branchInventory.createMany({ data: [{ branchId: ret.branchId, productId: l.it.productId }], skipDuplicates: true });
         await tx.branchInventory.update({ where: { branchId_productId: { branchId: ret.branchId, productId: l.it.productId } }, data: { damagedQty: { increment: l.it.quantity } } });
@@ -149,15 +149,15 @@ returnsRouter.post("/:returnId/approve", requireRole("MANAGER"), validateBody(ap
   res.json({ return: (await present([full]))[0] });
 }));
 
-returnsRouter.post("/:returnId/reject", requireRole("MANAGER"), validateBody(z.object({ reason: z.string().trim().min(3).max(255) })), asyncHandler(async (req, res) => {
+returnsRouter.post("/:returnId/reject", requireRole("MANAGER"), asyncHandler(async (req, res) => {
   const id = Number(req.params.returnId);
   await prisma.$transaction(async tx => {
     const head = await tx.$queryRaw<{ status: string }[]>(Prisma.sql`SELECT status FROM "returns" WHERE id = ${id} FOR UPDATE`);
     if (!head[0]) throw notFound("Return");
     if (head[0].status !== "REQUESTED") throw conflict("This return has already been decided.");
-    await tx.saleReturn.update({ where: { id }, data: { status: "REJECTED", decidedById: req.auth!.user.id, decidedAt: new Date(), decisionNote: req.body.reason } });
+    await tx.saleReturn.update({ where: { id }, data: { status: "REJECTED", decidedById: req.auth!.user.id, decidedAt: new Date() } });
   });
-  await audit({ userId: req.auth!.user.id, action: "RETURN_REJECTED", entity: "return", entityId: id, metadata: { reason: req.body.reason }, ip: req.ip });
+  await audit({ userId: req.auth!.user.id, action: "RETURN_REJECTED", entity: "return", entityId: id, ip: req.ip });
   const full = await prisma.saleReturn.findUniqueOrThrow({ where: { id }, include });
   res.json({ return: (await present([full]))[0] });
 }));

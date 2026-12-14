@@ -126,7 +126,7 @@ describe("stock audit", () => {
       where: { productId: { in: productIds } }, orderBy: { id: "asc" },
       select: {
         id: true, branchId: true, productId: true, type: true, quantityChange: true, balanceAfter: true,
-        reason: true, referenceType: true, referenceId: true, createdById: true, createdAt: true,
+        referenceType: true, referenceId: true, createdById: true, createdAt: true,
       },
     });
     const filters = `from=${today}&to=${today}&branchId=${branchId}&categoryId=${categoryId}`;
@@ -183,7 +183,7 @@ describe("stock audit", () => {
       where: { productId: { in: productIds } }, orderBy: { id: "asc" },
       select: {
         id: true, branchId: true, productId: true, type: true, quantityChange: true, balanceAfter: true,
-        reason: true, referenceType: true, referenceId: true, createdById: true, createdAt: true,
+        referenceType: true, referenceId: true, createdById: true, createdAt: true,
       },
     })).toEqual(movementsBefore);
   });

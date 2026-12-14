@@ -1,20 +1,17 @@
 import { z } from "zod";
 
-const reason = z.string().trim().max(255);
 const date = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD.");
 
 export const addStockSchema = z.object({
   branchId: z.number().int().positive(),
   productId: z.number().int().positive(),
   quantity: z.number().int().min(1).max(1_000_000),
-  reason: reason.optional(),
 });
 
 export const adjustStockSchema = z.object({
   branchId: z.number().int().positive(),
   productId: z.number().int().positive(),
   newQuantity: z.number().int().min(0).max(1_000_000), // the physically counted quantity
-  reason: reason.min(3, "A reason is required for every adjustment."),
 });
 
 export const inventoryQuery = z.object({

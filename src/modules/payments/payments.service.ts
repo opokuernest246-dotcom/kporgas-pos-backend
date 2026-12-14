@@ -181,7 +181,7 @@ async function applyPaid(paymentId: number, status: StatusResult) {
     let completed = false;
     if (sale.status === "PENDING_PAYMENT") {
       for (const i of items) {
-        const event = await settleReservedSale(tx, { branchId: sale.branchId, productId: i.productId, quantity: i.quantity, saleId: sale.id, userId: sale.sellerId, reason: `Sale ${sale.saleNumber}` });
+        const event = await settleReservedSale(tx, { branchId: sale.branchId, productId: i.productId, quantity: i.quantity, saleId: sale.id, userId: sale.sellerId });
         if (event) lowStockEvents.push(event);
       }
       completed = true;
@@ -195,7 +195,7 @@ async function applyPaid(paymentId: number, status: StatusResult) {
       if (ok) {
         for (const i of items) {
           const change = await applyStockChange(tx, { branchId: sale.branchId, productId: i.productId, delta: -i.quantity, type: "SALE",
-            referenceType: "sale", referenceId: sale.id, userId: sale.sellerId, reason: `Sale ${sale.saleNumber} (late payment)` });
+            referenceType: "sale", referenceId: sale.id, userId: sale.sellerId });
           if (change.lowStockEvent) lowStockEvents.push(change.lowStockEvent);
         }
         completed = true;

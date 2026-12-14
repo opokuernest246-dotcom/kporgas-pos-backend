@@ -28,7 +28,7 @@ export async function lockStock(tx: Tx, branchId: number, productId: number): Pr
  */
 export async function applyStockChange(tx: Tx, p: {
   branchId: number; productId: number; delta: number; type: StockMovementType;
-  reason?: string | null; referenceType?: string; referenceId?: string | number; userId?: number | null;
+  referenceType?: string; referenceId?: string | number; userId?: number | null;
 }) {
   if (!Number.isInteger(p.delta) || p.delta === 0) throw badRequest("Quantity must be a whole number other than zero.");
   if (p.delta > 0) {
@@ -44,7 +44,7 @@ export async function applyStockChange(tx: Tx, p: {
   await tx.branchInventory.update({ where: { id: row.id }, data: { quantity: after } });
   const m = await tx.stockMovement.create({ data: {
     branchId: p.branchId, productId: p.productId, type: p.type, quantityChange: p.delta, balanceAfter: after,
-    reason: p.reason ?? null, referenceType: p.referenceType, referenceId: p.referenceId?.toString(), createdById: p.userId ?? null,
+    referenceType: p.referenceType, referenceId: p.referenceId?.toString(), createdById: p.userId ?? null,
   }});
   const lowStockEvent = p.type === "SALE"
     ? await lowStockCrossing(tx, { branchId: p.branchId, productId: p.productId, before: row.quantity, after })
@@ -68,26 +68,26 @@ export async function releaseReservation(tx: Tx, p: { branchId: number; productI
 }
 
 /** A verified payment turns its reservation into a real stock deduction, with a SALE movement. */
-export async function settleReservedSale(tx: Tx, p: { branchId: number; productId: number; quantity: number; saleId: number; userId?: number | null; reason?: string }) {
+export async function settleReservedSale(tx: Tx, p: { branchId: number; productId: number; quantity: number; saleId: number; userId?: number | null }) {
   const row = await lockStock(tx, p.branchId, p.productId);
   if (!row || row.reservedQty < p.quantity || row.quantity < p.quantity) throw conflict("Reserved stock is no longer available for this sale.");
   const after = row.quantity - p.quantity;
   await tx.branchInventory.update({ where: { id: row.id }, data: { quantity: after, reservedQty: row.reservedQty - p.quantity } });
   await tx.stockMovement.create({ data: {
     branchId: p.branchId, productId: p.productId, type: "SALE", quantityChange: -p.quantity, balanceAfter: after,
-    reason: p.reason ?? null, referenceType: "sale", referenceId: String(p.saleId), createdById: p.userId ?? null,
+    referenceType: "sale", referenceId: String(p.saleId), createdById: p.userId ?? null,
   }});
   return lowStockCrossing(tx, { branchId: p.branchId, productId: p.productId, before: row.quantity, after });
 }
 
 /** Dispatch of an approved transfer: reserved units leave the sending branch (TRANSFER_DISPATCHED movement). */
-export async function dispatchReservedStock(tx: Tx, p: { branchId: number; productId: number; quantity: number; transferId: number; userId: number; reason: string }) {
+export async function dispatchReservedStock(tx: Tx, p: { branchId: number; productId: number; quantity: number; transferId: number; userId: number }) {
   const row = await lockStock(tx, p.branchId, p.productId);
   if (!row || row.reservedQty < p.quantity || row.quantity < p.quantity) throw conflict("The reserved stock is no longer available for this transfer.");
   const after = row.quantity - p.quantity;
   await tx.branchInventory.update({ where: { id: row.id }, data: { quantity: after, reservedQty: row.reservedQty - p.quantity } });
   await tx.stockMovement.create({ data: {
     branchId: p.branchId, productId: p.productId, type: "TRANSFER_DISPATCHED", quantityChange: -p.quantity, balanceAfter: after,
-    reason: p.reason, referenceType: "transfer", referenceId: String(p.transferId), createdById: p.userId,
+    referenceType: "transfer", referenceId: String(p.transferId), createdById: p.userId,
   }});
 }

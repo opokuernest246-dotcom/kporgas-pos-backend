@@ -89,7 +89,7 @@ purchasesRouter.post("/:purchaseId/receive", validateBody(receivePurchaseSchema)
       if (line.quantity > remaining) throw conflict(`Only ${remaining} unit(s) are still expected for one of the lines.`);
       await applyStockChange(tx, {
         branchId: current.branchId, productId: item.productId, delta: line.quantity, type: "PURCHASE_RECEIVED", userId,
-        referenceType: "purchase", referenceId: id, reason: `Purchase ${current.invoiceRef ?? `#${id}`}`,
+        referenceType: "purchase", referenceId: id,
       });
       await tx.purchaseItem.update({ where: { id: item.id }, data: { quantityReceived: { increment: line.quantity } } });
     }

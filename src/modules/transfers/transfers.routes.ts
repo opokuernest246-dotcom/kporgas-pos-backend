@@ -28,10 +28,10 @@ async function present(rows: Full[]) {
   const names = new Map((await prisma.user.findMany({ where: { id: { in: ids } }, select: { id: true, name: true } })).map(u => [u.id, u.name]));
   const n = (id: number | null) => (id ? names.get(id) ?? null : null);
   return rows.map(t => ({
-    id: t.id, reference: t.reference, status: t.status, reason: t.reason, fromBranch: t.fromBranch, toBranch: t.toBranch,
+    id: t.id, reference: t.reference, status: t.status, fromBranch: t.fromBranch, toBranch: t.toBranch,
     requestedBy: n(t.requestedById), approvedBy: n(t.approvedById), dispatchedBy: n(t.dispatchedById), receivedBy: n(t.receivedById),
     requestedAt: t.requestedAt, approvedAt: t.approvedAt, dispatchedAt: t.dispatchedAt, receivedAt: t.receivedAt,
-    rejectionReason: t.rejectionReason, discrepancyNotes: t.discrepancyNotes,
+    discrepancyNotes: t.discrepancyNotes,
     items: t.items.map(i => ({ id: i.id, productId: i.productId, productName: i.product.name, requestedQty: i.requestedQty, approvedQty: i.approvedQty,
       dispatchedQty: i.dispatchedQty, receivedQty: i.receivedQty, writtenOffQty: i.writtenOffQty, outstandingQty: outstanding(i) })),
   }));
@@ -51,12 +51,11 @@ const note = (existing: string | null, who: string, text?: string) => (text ? `$
 
 const uniq = <T,>(a: T[], k: (x: T) => unknown) => new Set(a.map(k)).size === a.length;
 const createSchema = z.object({
-  fromBranchId: z.number().int().positive(), toBranchId: z.number().int().positive(), reason: z.string().trim().min(3).max(255),
+  fromBranchId: z.number().int().positive(), toBranchId: z.number().int().positive(),
   items: z.array(z.object({ productId: z.number().int().positive(), quantity: z.number().int().min(1).max(1_000_000) })).min(1).max(100),
 }).refine(v => v.fromBranchId !== v.toBranchId, { message: "A branch cannot transfer stock to itself.", path: ["toBranchId"] })
   .refine(v => uniq(v.items, i => i.productId), "Each product can appear only once.");
 const approveSchema = z.object({ items: z.array(z.object({ itemId: z.number().int().positive(), approvedQty: z.number().int().min(0) })).optional() });
-const reasonSchema = z.object({ reason: z.string().trim().min(3).max(255) });
 const receiveSchema = z.object({
   items: z.array(z.object({ itemId: z.number().int().positive(), quantity: z.number().int().min(0).max(1_000_000) })).min(1),
   notes: z.string().trim().max(500).optional(),
@@ -121,7 +120,7 @@ transfersRouter.post("/", requireRole("MANAGER"), validateBody(createSchema), as
   }
   const t = await prisma.$transaction(async tx => {
     const created = await tx.stockTransfer.create({ data: {
-      fromBranchId: b.fromBranchId, toBranchId: b.toBranchId, reason: b.reason, requestedById: req.auth!.user.id,
+      fromBranchId: b.fromBranchId, toBranchId: b.toBranchId, requestedById: req.auth!.user.id,
       items: { create: b.items.map(i => ({ productId: i.productId, requestedQty: i.quantity })) },
     }});
     return tx.stockTransfer.update({ where: { id: created.id }, data: { reference: `TR-${String(created.id).padStart(6, "0")}` }, include });
@@ -155,18 +154,18 @@ transfersRouter.post("/:transferId/approve", requireRole("MANAGER"), validateBod
   res.json({ transfer: (await present([t]))[0] });
 }));
 
-transfersRouter.post("/:transferId/reject", requireRole("MANAGER"), validateBody(reasonSchema), asyncHandler(async (req, res) => {
+transfersRouter.post("/:transferId/reject", requireRole("MANAGER"), asyncHandler(async (req, res) => {
   const id = Number(req.params.transferId);
   const t = await prisma.$transaction(async tx => {
     if ((await lockTransfer(tx, id)) !== "PENDING_APPROVAL") throw conflict("Only transfers waiting for approval can be rejected.");
-    return tx.stockTransfer.update({ where: { id }, data: { status: "REJECTED", rejectionReason: req.body.reason }, include });
+    return tx.stockTransfer.update({ where: { id }, data: { status: "REJECTED" }, include });
   });
-  await audit({ userId: req.auth!.user.id, action: "TRANSFER_REJECTED", entity: "transfer", entityId: id, metadata: { reason: req.body.reason }, ip: req.ip });
+  await audit({ userId: req.auth!.user.id, action: "TRANSFER_REJECTED", entity: "transfer", entityId: id, ip: req.ip });
   res.json({ transfer: (await present([t]))[0] });
 }));
 
 // Cancel before dispatch. If it was approved, the reserved stock is released.
-transfersRouter.post("/:transferId/cancel", requireRole("MANAGER"), validateBody(reasonSchema), asyncHandler(async (req, res) => {
+transfersRouter.post("/:transferId/cancel", requireRole("MANAGER"), asyncHandler(async (req, res) => {
   const id = Number(req.params.transferId);
   const t = await prisma.$transaction(async tx => {
     const st = await lockTransfer(tx, id);
@@ -177,9 +176,9 @@ transfersRouter.post("/:transferId/cancel", requireRole("MANAGER"), validateBody
         if (i.approvedQty > 0) await releaseReservation(tx, { branchId: cur.fromBranchId, productId: i.productId, quantity: i.approvedQty });
       }
     }
-    return tx.stockTransfer.update({ where: { id }, data: { status: "CANCELLED", rejectionReason: req.body.reason }, include });
+    return tx.stockTransfer.update({ where: { id }, data: { status: "CANCELLED" }, include });
   });
-  await audit({ userId: req.auth!.user.id, action: "TRANSFER_CANCELLED", entity: "transfer", entityId: id, metadata: { reason: req.body.reason }, ip: req.ip });
+  await audit({ userId: req.auth!.user.id, action: "TRANSFER_CANCELLED", entity: "transfer", entityId: id, ip: req.ip });
   res.json({ transfer: (await present([t]))[0] });
 }));
 
@@ -191,7 +190,7 @@ transfersRouter.post("/:transferId/dispatch", requireRole("MANAGER"), asyncHandl
     const cur = await tx.stockTransfer.findUniqueOrThrow({ where: { id }, include: { items: { include: { product: true } } } });
     for (const i of [...cur.items].sort((a, b) => a.productId - b.productId)) {
       if (i.approvedQty === 0) continue;
-      await dispatchReservedStock(tx, { branchId: cur.fromBranchId, productId: i.productId, quantity: i.approvedQty, transferId: id, userId: req.auth!.user.id, reason: `Transfer ${cur.reference} dispatched` });
+      await dispatchReservedStock(tx, { branchId: cur.fromBranchId, productId: i.productId, quantity: i.approvedQty, transferId: id, userId: req.auth!.user.id });
       await tx.stockTransferItem.update({ where: { id: i.id }, data: { dispatchedQty: i.approvedQty, unitCost: i.product.costPrice } });
     }
     return tx.stockTransfer.update({ where: { id }, data: { status: "IN_TRANSIT", dispatchedById: req.auth!.user.id, dispatchedAt: new Date() }, include });
@@ -221,7 +220,7 @@ transfersRouter.post("/:transferId/receive", validateBody(receiveSchema), asyncH
       const left = outstanding(item);
       if (qty > left) throw conflict(`Only ${left} unit(s) are still expected for one of the lines.`);
       await applyStockChange(tx, { branchId: cur.toBranchId, productId: item.productId, delta: qty, type: "TRANSFER_RECEIVED", userId: user.id,
-        referenceType: "transfer", referenceId: id, reason: `Transfer ${cur.reference} received` });
+        referenceType: "transfer", referenceId: id });
       await tx.stockTransferItem.update({ where: { id: item.id }, data: { receivedQty: { increment: qty } } });
     }
     const items = await tx.stockTransferItem.findMany({ where: { transferId: id } });

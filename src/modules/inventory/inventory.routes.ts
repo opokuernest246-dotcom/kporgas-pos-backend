@@ -160,12 +160,12 @@ inventoryRouter.get("/movements", requireRole("MANAGER"), asyncHandler(async (re
   ]);
   res.json({ movements: rows.map(m => ({
     id: m.id.toString(), createdAt: m.createdAt, type: m.type, quantityChange: m.quantityChange, balanceAfter: m.balanceAfter,
-    reason: m.reason, referenceType: m.referenceType, referenceId: m.referenceId, branchId: m.branchId, branchName: m.branch.name,
+    referenceType: m.referenceType, referenceId: m.referenceId, branchId: m.branchId, branchName: m.branch.name,
     productId: m.productId, productName: m.product.name, createdBy: m.createdBy?.name ?? null,
   })), ...pageMeta(page, pageSize, total) });
 }));
 
-// Add stock to ONE branch. The first addition is recorded as initial stock; later ones need a reason.
+// Add stock to ONE branch.
 inventoryRouter.post("/add-stock", requireRole("MANAGER"), validateBody(addStockSchema), asyncHandler(async (req, res) => {
   const b = req.body as ReturnType<typeof addStockSchema.parse>;
   const [branch, product] = await Promise.all([
@@ -176,18 +176,17 @@ inventoryRouter.post("/add-stock", requireRole("MANAGER"), validateBody(addStock
 
   const result = await prisma.$transaction(async tx => {
     const earlier = await tx.stockMovement.count({ where: { branchId: b.branchId, productId: b.productId } });
-    if (earlier > 0 && !b.reason) throw badRequest("Enter a reason for adding more stock.");
     return applyStockChange(tx, {
       branchId: b.branchId, productId: b.productId, delta: b.quantity, userId: req.auth!.user.id,
-      type: earlier === 0 ? "INITIAL_STOCK" : "OTHER", reason: b.reason ?? "Initial stock",
+      type: earlier === 0 ? "INITIAL_STOCK" : "OTHER",
     });
   });
   await audit({ userId: req.auth!.user.id, action: "STOCK_ADDED", entity: "product", entityId: b.productId,
-    metadata: { branchId: b.branchId, quantity: b.quantity, before: result.before, after: result.after, reason: b.reason ?? null }, ip: req.ip });
+    metadata: { branchId: b.branchId, quantity: b.quantity, before: result.before, after: result.after }, ip: req.ip });
   res.status(201).json({ before: result.before, after: result.after });
 }));
 
-// Stock-take style correction: the Manager enters the counted quantity and a mandatory reason.
+// Stock-take style correction: the Manager enters the counted quantity.
 inventoryRouter.post("/adjust", requireRole("MANAGER"), validateBody(adjustStockSchema), asyncHandler(async (req, res) => {
   const b = req.body as ReturnType<typeof adjustStockSchema.parse>;
   const result = await prisma.$transaction(async tx => {
@@ -195,9 +194,9 @@ inventoryRouter.post("/adjust", requireRole("MANAGER"), validateBody(adjustStock
     if (!row) throw conflict("This branch has no stock record for that product. Add stock first.");
     const delta = b.newQuantity - row.quantity;
     if (delta === 0) throw badRequest("The counted quantity matches the current stock. Nothing to adjust.");
-    return applyStockChange(tx, { branchId: b.branchId, productId: b.productId, delta, type: "ADJUSTMENT", reason: b.reason, userId: req.auth!.user.id });
+    return applyStockChange(tx, { branchId: b.branchId, productId: b.productId, delta, type: "ADJUSTMENT", userId: req.auth!.user.id });
   });
   await audit({ userId: req.auth!.user.id, action: "STOCK_ADJUSTED", entity: "product", entityId: b.productId,
-    metadata: { branchId: b.branchId, before: result.before, after: result.after, reason: b.reason }, ip: req.ip });
+    metadata: { branchId: b.branchId, before: result.before, after: result.after }, ip: req.ip });
   res.json({ before: result.before, after: result.after });
 }));

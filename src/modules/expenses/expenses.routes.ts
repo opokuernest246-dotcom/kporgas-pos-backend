@@ -32,7 +32,7 @@ const whereOf = (q: z.infer<typeof query>): Prisma.ExpenseWhereInput => ({
 });
 const present = (e: Prisma.ExpenseGetPayload<{ include: { branch: { select: { name: true } } } }>) => ({
   id: e.id, branchId: e.branchId, branchName: e.branch.name, category: e.category, amount: e.amount.toFixed(2),
-  expenseDate: e.expenseDate.toISOString().slice(0, 10), reference: e.reference, notes: e.notes, voided: !!e.voidedAt, voidReason: e.voidReason, createdAt: e.createdAt,
+  expenseDate: e.expenseDate.toISOString().slice(0, 10), reference: e.reference, notes: e.notes, voided: !!e.voidedAt, createdAt: e.createdAt,
 });
 const inc = { branch: { select: { name: true } } } as const;
 
@@ -84,13 +84,13 @@ expensesRouter.patch("/:expenseId", validateBody(updateSchema), asyncHandler(asy
   res.json({ expense: present(e) });
 }));
 
-// Expenses are never deleted (they feed financial reports). A mistake is voided with a reason and excluded from totals.
-expensesRouter.post("/:expenseId/void", validateBody(z.object({ reason: z.string().trim().min(3).max(255) })), asyncHandler(async (req, res) => {
+// Expenses are never deleted (they feed financial reports). A mistake is voided and excluded from totals.
+expensesRouter.post("/:expenseId/void", asyncHandler(async (req, res) => {
   const id = Number(req.params.expenseId);
   const cur = await prisma.expense.findUnique({ where: { id } });
   if (!cur) throw notFound("Expense");
   if (cur.voidedAt) throw conflict("This expense is already voided.");
-  const e = await prisma.expense.update({ where: { id }, data: { voidedAt: new Date(), voidReason: req.body.reason }, include: inc });
-  await audit({ userId: req.auth!.user.id, action: "EXPENSE_VOIDED", entity: "expense", entityId: id, metadata: { reason: req.body.reason }, ip: req.ip });
+  const e = await prisma.expense.update({ where: { id }, data: { voidedAt: new Date() }, include: inc });
+  await audit({ userId: req.auth!.user.id, action: "EXPENSE_VOIDED", entity: "expense", entityId: id, ip: req.ip });
   res.json({ expense: present(e) });
 }));

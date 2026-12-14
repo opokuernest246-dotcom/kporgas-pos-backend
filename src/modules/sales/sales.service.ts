@@ -175,7 +175,7 @@ export async function createCompletedSale(seller: AuthUser, input: CreateSaleInp
       for (const line of [...q.lines].sort((a, b) => a.productId - b.productId)) {
         try {
           const change = await applyStockChange(tx, { branchId: branch.id, productId: line.productId, delta: -line.quantity, type: "SALE",
-            referenceType: "sale", referenceId: created.id, userId: seller.id, reason: `Sale ${saleNumber}` });
+            referenceType: "sale", referenceId: created.id, userId: seller.id });
           if (change.lowStockEvent) lowStockEvents.push(change.lowStockEvent);
         } catch (e) {
           if (e instanceof AppError && e.status === 409) throw conflict(`${line.name}: ${e.message}`);
