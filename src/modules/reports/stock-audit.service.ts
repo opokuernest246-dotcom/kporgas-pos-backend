@@ -51,7 +51,12 @@ function totals(rows: StockAuditRow[]) {
     key, rows.reduce((sum, row) => sum + row[key], 0),
   ])) as Record<QuantityKey, number>;
   const valueAtCost = rows.reduce((sum, row) => sum.add(row.valueAtCost), new D(0));
-  return { ...quantities, valueAtCost: valueAtCost.toFixed(2), mismatchCount: rows.filter(row => row.matchesLive === false).length };
+  return {
+    ...quantities,
+    received: quantities.supplierReceived + quantities.fromOtherBranches + quantities.sellableReturns,
+    valueAtCost: valueAtCost.toFixed(2),
+    mismatchCount: rows.filter(row => row.matchesLive === false).length,
+  };
 }
 
 /** Reconciles stock movements with the current live inventory without changing stock. */
@@ -164,7 +169,9 @@ export async function stockAudit(filters: StockAuditFilters) {
     const sums = totals(productRows);
     return {
       productId: product.id, productName: product.name, categoryId: product.categoryId, categoryName: product.category.name,
-      sold: sums.sold, leftNow: sums.leftNow, unitsInTransit: sums.unitsInTransit, valueAtCost: sums.valueAtCost,
+      received: sums.supplierReceived + sums.fromOtherBranches + sums.sellableReturns,
+      sold: sums.sold, transferredOut: sums.transferredOut, leftNow: sums.leftNow,
+      unitsInTransit: sums.unitsInTransit, valueAtCost: sums.valueAtCost,
     };
   });
 

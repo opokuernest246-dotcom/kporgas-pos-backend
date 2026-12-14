@@ -59,14 +59,16 @@ reportsRouter.get("/stock-audit/export", asyncHandler(async (req, res) => {
     productTotals.push(...next.productTotals);
   }
   const exportRows = rows.map(row => ({
-    ...row, matchesLive: row.matchesLive === null ? "n/a" : row.matchesLive ? "Yes" : "No",
+    ...row,
+    received: row.supplierReceived + row.fromOtherBranches + row.sellableReturns,
+    matchesLive: row.matchesLive === null ? "n/a" : row.matchesLive ? "Yes" : "No",
   }));
   const columns = [
     { header: "Branch", key: "branchName" }, { header: "Product", key: "productName", width: 28 },
     { header: "Category", key: "categoryName" }, { header: "Opening", key: "opening" },
     { header: "Supplier received", key: "supplierReceived" }, { header: "From branches", key: "fromOtherBranches" },
     { header: "Returns", key: "sellableReturns" }, { header: "Other additions", key: "otherAdditions" },
-    { header: "Sold", key: "sold" }, { header: "Sent out", key: "transferredOut" },
+    { header: "Received", key: "received" }, { header: "Sold", key: "sold" }, { header: "Sent out", key: "transferredOut" },
     { header: "Other deductions", key: "otherDeductions" }, { header: "Closing", key: "closing" },
     { header: "Left now", key: "leftNow" }, { header: "Reserved", key: "reservedQty" },
     { header: "Damaged", key: "damagedQty" }, { header: "In transit", key: "unitsInTransit" },
@@ -78,7 +80,7 @@ reportsRouter.get("/stock-audit/export", asyncHandler(async (req, res) => {
       { title: "By branch and product", columns, rows: exportRows, pdfLayout: format === "pdf" ? "records" : undefined },
       { title: "Company by product", columns: [
         { header: "Product", key: "productName", width: 28 }, { header: "Category", key: "categoryName" },
-        { header: "Sold", key: "sold" }, { header: "Left now", key: "leftNow" },
+        { header: "Received", key: "received" }, { header: "Sold", key: "sold" }, { header: "Sent out", key: "transferredOut" }, { header: "Left now", key: "leftNow" },
         { header: "In transit", key: "unitsInTransit" }, { header: "Value at cost", key: "valueAtCost" },
       ], rows: productTotals, pdfLayout: format === "pdf" ? "records" : undefined },
     ]);

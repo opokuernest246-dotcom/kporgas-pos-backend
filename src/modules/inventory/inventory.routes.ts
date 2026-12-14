@@ -59,10 +59,35 @@ inventoryRouter.get("/", asyncHandler(async (req, res) => {
       categoryName: r.categoryName, quantity: r.quantity, available: r.quantity - r.reservedQty,
       minStockLevel: r.minStockLevel, state: state(r), sellingPrice: money2(r.sellingPrice),
     };
-    if (!isManager) return base;
+    if (!isManager) return { ...base, receivedQty: 0, soldQty: 0 };
     return { ...base, reservedQty: r.reservedQty, damagedQty: r.damagedQty, isActive: !!r.isActive,
       costPrice: money2(r.costPrice), stockValue: money2(new Prisma.Decimal(String(r.costPrice)).mul(r.quantity)) };
   });
+  if (!isManager && items.length) {
+    const movementRows = await prisma.stockMovement.findMany({
+      where: {
+        branchId,
+        productId: { in: items.map(item => item.productId) },
+        type: { in: ["INITIAL_STOCK", "PURCHASE_RECEIVED", "TRANSFER_RECEIVED", "RETURN", "SALE"] },
+      },
+      select: { productId: true, type: true, quantityChange: true },
+    });
+    const totals = new Map<number, { receivedQty: number; soldQty: number }>();
+    for (const movement of movementRows) {
+      const current = totals.get(movement.productId) ?? { receivedQty: 0, soldQty: 0 };
+      if (movement.type === "SALE") current.soldQty += Math.abs(movement.quantityChange);
+      else current.receivedQty += movement.quantityChange;
+      totals.set(movement.productId, current);
+    }
+    return res.json({
+      items: items.map(item => ({
+        ...item,
+        receivedQty: totals.get(item.productId)?.receivedQty ?? 0,
+        soldQty: totals.get(item.productId)?.soldQty ?? 0,
+      })),
+      ...pageMeta(page, pageSize, num(count?.n)),
+    });
+  }
   res.json({ items, ...pageMeta(page, pageSize, num(count?.n)) });
 }));
 

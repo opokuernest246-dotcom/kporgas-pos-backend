@@ -137,7 +137,7 @@ describe("stock audit", () => {
       opening: 0, supplierReceived: 10, fromOtherBranches: 0, otherAdditions: 20, sellableReturns: 1,
       sold: 4, transferredOut: 5, otherDeductions: 1, closing: 21, leftNow: 21, matchesLive: true,
     });
-    expect(response.body.productTotals[0]).toMatchObject({ sold: 4, leftNow: 21 });
+    expect(response.body.productTotals[0]).toMatchObject({ received: 11, sold: 4, transferredOut: 5, leftNow: 21 });
     expect((await prisma.branchInventory.findUniqueOrThrow({
       where: { branchId_productId: { branchId, productId } },
     })).quantity).toBe(row.leftNow);
@@ -166,7 +166,7 @@ describe("stock audit", () => {
     await workbook.xlsx.load(workbookData);
     const detailSheet = workbook.getWorksheet("By branch and product");
     expect(detailSheet?.getRow(2).getCell(2).value).toBe(productName);
-    expect(detailSheet?.getRow(2).getCell(13).value).toBe(21);
+    expect(detailSheet?.getRow(2).getCell(14).value).toBe(21);
     expect(workbook.getWorksheet("Company by product")).toBeDefined();
 
     const pdf = await manager.get(`/api/reports/stock-audit/export?${exportQuery}&format=pdf`).buffer().parse(bin);
