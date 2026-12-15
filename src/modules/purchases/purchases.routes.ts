@@ -1,5 +1,6 @@
 import { Prisma } from "@prisma/client";
 import { Router } from "express";
+import { z } from "zod";
 import { prisma } from "../../config/db.js";
 import { requireRole } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
@@ -7,7 +8,7 @@ import { asyncHandler } from "../../utils/asyncHandler.js";
 import { audit } from "../../utils/audit.js";
 import { badRequest, conflict, notFound } from "../../utils/errors.js";
 import { pageMeta, pageQuery } from "../../utils/pagination.js";
-import { applyStockChange } from "../inventory/stock.service.js";
+import { applyStockChange, dispatchReservedStock, reserveStock } from "../inventory/stock.service.js";
 import { createPurchaseSchema, listPurchasesQuery, receivePurchaseSchema } from "./purchases.schemas.js";
 
 export const purchasesRouter = Router();
@@ -37,10 +38,100 @@ purchasesRouter.get("/", asyncHandler(async (req, res) => {
   res.json({ purchases: rows.map(present), ...pageMeta(page, pageSize, total) });
 }));
 
+purchasesRouter.get("/new-arrivals", asyncHandler(async (_req, res) => {
+  const rows = await prisma.$queryRaw<{
+    purchaseId: number; purchaseItemId: number; purchaseDate: Date; invoiceRef: string | null;
+    warehouseBranchId: number; warehouseBranchName: string; productId: number; productName: string;
+    quantityReceived: number; allocatedQty: bigint | number;
+  }[]>(Prisma.sql`
+    SELECT p.id AS "purchaseId", pi.id AS "purchaseItemId", p."purchaseDate", p."invoiceRef",
+           p."branchId" AS "warehouseBranchId", b.name AS "warehouseBranchName",
+           pi."productId", pr.name AS "productName", pi."quantityReceived",
+           COALESCE(SUM(
+             CASE WHEN t.status = 'PENDING_APPROVAL' THEN ti."requestedQty" ELSE ti."approvedQty" END
+           ) FILTER (WHERE t.status IS NOT NULL AND t.status NOT IN ('CANCELLED', 'REJECTED')), 0) AS "allocatedQty"
+    FROM purchase_items pi
+    JOIN purchases p ON p.id = pi."purchaseId"
+    JOIN branches b ON b.id = p."branchId"
+    JOIN products pr ON pr.id = pi."productId"
+    LEFT JOIN stock_transfer_items ti ON ti."purchaseItemId" = pi.id
+    LEFT JOIN stock_transfers t ON t.id = ti."transferId"
+    WHERE pi."quantityReceived" > 0
+    GROUP BY p.id, pi.id, b.name, pr.name
+    HAVING pi."quantityReceived" > COALESCE(SUM(
+      CASE WHEN t.status = 'PENDING_APPROVAL' THEN ti."requestedQty" ELSE ti."approvedQty" END
+    ) FILTER (WHERE t.status IS NOT NULL AND t.status NOT IN ('CANCELLED', 'REJECTED')), 0)
+    ORDER BY p."purchaseDate" DESC, p.id DESC, pr.name ASC`);
+  res.json({ arrivals: rows.map(row => {
+    const allocatedQty = Number(row.allocatedQty);
+    return {
+      ...row,
+      purchaseDate: row.purchaseDate.toISOString().slice(0, 10),
+      allocatedQty,
+      remainingQty: Math.max(0, row.quantityReceived - allocatedQty),
+    };
+  }) });
+}));
+
 purchasesRouter.get("/:purchaseId", asyncHandler(async (req, res) => {
   const p = await prisma.purchase.findUnique({ where: { id: Number(req.params.purchaseId) }, include });
   if (!p) throw notFound("Purchase");
   res.json({ purchase: present(p) });
+}));
+
+const distributeArrivalSchema = z.object({
+  purchaseItemId: z.number().int().positive(),
+  toBranchId: z.number().int().positive(),
+  quantity: z.number().int().min(1).max(1_000_000),
+});
+
+purchasesRouter.post("/:purchaseId/distribute", validateBody(distributeArrivalSchema), asyncHandler(async (req, res) => {
+  const purchaseId = Number(req.params.purchaseId);
+  const { purchaseItemId, toBranchId, quantity } = req.body as z.infer<typeof distributeArrivalSchema>;
+  const userId = req.auth!.user.id;
+  const transfer = await prisma.$transaction(async tx => {
+    const locked = await tx.$queryRaw<{ id: number; purchaseId: number; productId: number; quantityReceived: number; branchId: number }[]>(Prisma.sql`
+      SELECT pi.id, pi."purchaseId", pi."productId", pi."quantityReceived", p."branchId"
+      FROM purchase_items pi JOIN purchases p ON p.id = pi."purchaseId"
+      WHERE pi.id = ${purchaseItemId} AND pi."purchaseId" = ${purchaseId}
+      FOR UPDATE OF pi`);
+    const item = locked[0];
+    if (!item) throw notFound("Purchased item");
+    const branch = await tx.branch.findUnique({ where: { id: toBranchId } });
+    if (!branch?.isActive) throw badRequest("Choose an active destination branch.");
+    if (branch.id === item.branchId) throw badRequest("Choose a branch other than the arrivals warehouse.");
+
+    const allocated = await tx.$queryRaw<{ quantity: bigint | number }[]>(Prisma.sql`
+      SELECT COALESCE(SUM(
+        CASE WHEN t.status = 'PENDING_APPROVAL' THEN ti."requestedQty" ELSE ti."approvedQty" END
+      ), 0) AS quantity
+      FROM stock_transfer_items ti
+      JOIN stock_transfers t ON t.id = ti."transferId"
+      WHERE ti."purchaseItemId" = ${purchaseItemId}
+        AND t.status NOT IN ('CANCELLED', 'REJECTED')`);
+    const remaining = Math.max(0, item.quantityReceived - Number(allocated[0]?.quantity ?? 0));
+    if (quantity > remaining) {
+      throw conflict(`Only ${remaining} unit(s) from this purchase are available to distribute. The quantity cannot exceed what was bought and received.`);
+    }
+
+    await reserveStock(tx, { branchId: item.branchId, productId: item.productId, quantity });
+    const now = new Date();
+    const created = await tx.stockTransfer.create({ data: {
+      fromBranchId: item.branchId, toBranchId, status: "IN_TRANSIT", requestedById: userId,
+      approvedById: userId, approvedAt: now, dispatchedById: userId, dispatchedAt: now,
+      items: { create: {
+        productId: item.productId, purchaseItemId, requestedQty: quantity, approvedQty: quantity, dispatchedQty: quantity,
+      } },
+    } });
+    await dispatchReservedStock(tx, { branchId: item.branchId, productId: item.productId, quantity, transferId: created.id, userId });
+    return tx.stockTransfer.update({
+      where: { id: created.id }, data: { reference: `TR-${String(created.id).padStart(6, "0")}` },
+      select: { id: true, reference: true },
+    });
+  });
+  await audit({ userId, action: "PURCHASE_ARRIVAL_DISTRIBUTED", entity: "purchase", entityId: purchaseId,
+    metadata: { purchaseItemId, toBranchId, quantity, transferId: transfer.id }, ip: req.ip });
+  res.status(201).json({ transfer, message: "Arrival dispatched to the destination branch." });
 }));
 
 // Recording a purchase does NOT change stock. Stock changes only when goods are confirmed received.

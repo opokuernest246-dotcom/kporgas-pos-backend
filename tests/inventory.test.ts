@@ -143,4 +143,29 @@ describe("purchases", () => {
     const final = await mgr.get(`/api/purchases/${purchaseId}`);
     expect(final.body.purchase.status).toBe("RECEIVED");
   });
+
+  it("lists received arrivals and prevents distributing more than remains", async () => {
+    const arrivals = await mgr.get("/api/purchases/new-arrivals");
+    expect(arrivals.status).toBe(200);
+    expect(arrivals.body.arrivals).toContainEqual(expect.objectContaining({
+      purchaseId, purchaseItemId: itemId, quantityReceived: 10, allocatedQty: 0, remainingQty: 10,
+    }));
+
+    const distributed = await mgr.post(`/api/purchases/${purchaseId}/distribute`).set(H).send({
+      purchaseItemId: itemId, toBranchId: bA, quantity: 3,
+    });
+    expect(distributed.status).toBe(201);
+    expect(distributed.body.transfer).toHaveProperty("id");
+
+    const overLimit = await mgr.post(`/api/purchases/${purchaseId}/distribute`).set(H).send({
+      purchaseItemId: itemId, toBranchId: bA, quantity: 8,
+    });
+    expect(overLimit.status).toBe(409);
+    expect(overLimit.body.message).toMatch(/Only 7 unit/);
+
+    const remaining = await mgr.get("/api/purchases/new-arrivals");
+    expect(remaining.body.arrivals).toContainEqual(expect.objectContaining({
+      purchaseId, purchaseItemId: itemId, allocatedQty: 3, remainingQty: 7,
+    }));
+  });
 });

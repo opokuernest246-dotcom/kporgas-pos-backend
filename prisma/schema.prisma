@@ -256,6 +256,7 @@ model PurchaseItem {
 
   purchase Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
   product  Product  @relation(fields: [productId], references: [id])
+  distributions StockTransferItem[]
 
   @@unique([purchaseId, productId])
   @@index([productId])
@@ -529,12 +530,15 @@ model StockTransferItem {
   receivedQty   Int      @default(0)
   writtenOffQty Int      @default(0)
   unitCost      Decimal? @db.Decimal(12, 2) // cost at dispatch, for valuing stock in transit
+  purchaseItemId Int?
 
   transfer StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
   product  Product       @relation(fields: [productId], references: [id])
+  purchaseItem PurchaseItem? @relation(fields: [purchaseItemId], references: [id], onDelete: SetNull)
 
   @@unique([transferId, productId])
   @@index([productId])
+  @@index([purchaseItemId])
   @@map("stock_transfer_items")
 }
 
