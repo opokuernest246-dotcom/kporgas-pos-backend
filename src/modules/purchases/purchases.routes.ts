@@ -62,14 +62,47 @@ purchasesRouter.post("/", validateBody(createPurchaseSchema), asyncHandler(async
   const branch = requestedBranch;
   if (!branch) throw badRequest("Create at least one active branch before adding stock.");
 
-  const purchase = await prisma.purchase.create({
-    data: {
-      branchId: branch.id, invoiceRef: b.invoiceRef ?? null, notes: b.notes ?? null,
-      purchaseDate: new Date(`${b.purchaseDate}T00:00:00.000Z`), createdById: req.auth!.user.id,
-      items: { create: b.items.map(i => ({ productId: i.productId, quantityOrdered: i.quantity, unitCost: i.unitCost })) },
-    },
-    include,
-  });
+  const legacyColumn = await prisma.$queryRaw<{ exists: boolean }[]>(Prisma.sql`
+    SELECT EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'purchases' AND column_name = 'supplierId'
+    ) AS exists`);
+  let purchase: Full;
+  if (legacyColumn[0]?.exists) {
+    purchase = await prisma.$transaction(async tx => {
+      let supplierRows = await tx.$queryRaw<{ id: number }[]>(Prisma.sql`
+        SELECT id FROM suppliers WHERE name = 'Company stock' LIMIT 1`);
+      let supplierId = supplierRows[0]?.id;
+      if (!supplierId) {
+        const created = await tx.$queryRaw<{ id: number }[]>(Prisma.sql`
+          INSERT INTO suppliers ("name", "isActive", "createdAt", "updatedAt")
+          VALUES ('Company stock', TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+          RETURNING id`);
+        supplierId = created[0]?.id;
+      }
+      if (!supplierId) throw badRequest("Unable to initialize company stock.");
+
+      const created = await tx.$queryRaw<{ id: number }[]>(Prisma.sql`
+        INSERT INTO purchases ("supplierId", "branchId", "invoiceRef", "purchaseDate", "status", "notes", "createdById", "createdAt", "updatedAt")
+        VALUES (${supplierId}, ${branch.id}, ${b.invoiceRef ?? null}, ${new Date(`${b.purchaseDate}T00:00:00.000Z`)}, 'ORDERED', ${b.notes ?? null}, ${req.auth!.user.id}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        RETURNING id`);
+      const purchaseId = created[0]?.id;
+      if (!purchaseId) throw badRequest("Unable to create the purchase.");
+      await tx.purchaseItem.createMany({
+        data: b.items.map(i => ({ purchaseId, productId: i.productId, quantityOrdered: i.quantity, quantityReceived: 0, unitCost: i.unitCost })),
+      });
+      return tx.purchase.findUniqueOrThrow({ where: { id: purchaseId }, include });
+    });
+  } else {
+    purchase = await prisma.purchase.create({
+      data: {
+        branchId: branch.id, invoiceRef: b.invoiceRef ?? null, notes: b.notes ?? null,
+        purchaseDate: new Date(`${b.purchaseDate}T00:00:00.000Z`), createdById: req.auth!.user.id,
+        items: { create: b.items.map(i => ({ productId: i.productId, quantityOrdered: i.quantity, unitCost: i.unitCost })) },
+      },
+      include,
+    });
+  }
   await audit({ userId: req.auth!.user.id, action: "PURCHASE_CREATED", entity: "purchase", entityId: purchase.id,
     metadata: { branchId: branch.id, invoiceRef: purchase.invoiceRef }, ip: req.ip });
   res.status(201).json({ purchase: present(purchase) });
