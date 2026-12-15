@@ -168,4 +168,22 @@ describe("purchases", () => {
       purchaseId, purchaseItemId: itemId, allocatedQty: 3, remainingQty: 7,
     }));
   });
+
+  it("edits a saved purchase and blocks reducing stock below distributed quantities", async () => {
+    const before = (await stock(bB))!;
+    const edited = await mgr.put(`/api/purchases/${purchaseId}`).set(H).send({
+      invoiceRef: "INV-ZZI-EDIT", purchaseDate: "2026-12-02",
+      items: [{ itemId, productId, quantity: 12 }],
+    });
+    expect(edited.status).toBe(200);
+    expect(edited.body.purchase.items[0]).toMatchObject({ quantityOrdered: 12, quantityReceived: 12 });
+    expect(await stock(bB)).toBe(before + 2);
+
+    const blocked = await mgr.put(`/api/purchases/${purchaseId}`).set(H).send({
+      invoiceRef: "INV-ZZI-EDIT", purchaseDate: "2026-12-02",
+      items: [{ itemId, productId, quantity: 2 }],
+    });
+    expect(blocked.status).toBe(409);
+    expect(await stock(bB)).toBe(before + 2);
+  });
 });

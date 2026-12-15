@@ -9,7 +9,7 @@ import { audit } from "../../utils/audit.js";
 import { badRequest, conflict, notFound } from "../../utils/errors.js";
 import { pageMeta, pageQuery } from "../../utils/pagination.js";
 import { applyStockChange, dispatchReservedStock, reserveStock } from "../inventory/stock.service.js";
-import { createPurchaseSchema, listPurchasesQuery, receivePurchaseSchema } from "./purchases.schemas.js";
+import { createPurchaseSchema, listPurchasesQuery, receivePurchaseSchema, updatePurchaseSchema } from "./purchases.schemas.js";
 
 export const purchasesRouter = Router();
 purchasesRouter.use(requireRole("MANAGER"));
@@ -77,6 +77,127 @@ purchasesRouter.get("/:purchaseId", asyncHandler(async (req, res) => {
   const p = await prisma.purchase.findUnique({ where: { id: Number(req.params.purchaseId) }, include });
   if (!p) throw notFound("Purchase");
   res.json({ purchase: present(p) });
+}));
+
+purchasesRouter.put("/:purchaseId", validateBody(updatePurchaseSchema), asyncHandler(async (req, res) => {
+  const purchaseId = Number(req.params.purchaseId);
+  const body = req.body as ReturnType<typeof updatePurchaseSchema.parse>;
+  const userId = req.auth!.user.id;
+  const updated = await prisma.$transaction(async tx => {
+    const locked = await tx.$queryRaw<{ status: string }[]>(Prisma.sql`
+      SELECT status FROM purchases WHERE id = ${purchaseId} FOR UPDATE`);
+    if (!locked[0]) throw notFound("Purchase");
+    if (locked[0].status === "CANCELLED") throw conflict("Cancelled purchases cannot be edited.");
+    const purchaseReceived = locked[0].status === "RECEIVED";
+
+    await tx.$queryRaw(Prisma.sql`
+      SELECT id FROM purchase_items WHERE "purchaseId" = ${purchaseId} ORDER BY id FOR UPDATE`);
+    const current = await tx.purchase.findUniqueOrThrow({ where: { id: purchaseId }, include: { items: true } });
+    const currentById = new Map(current.items.map(item => [item.id, item]));
+    const requestedById = new Map(body.items.flatMap(item => item.itemId === undefined ? [] : [[item.itemId, item] as const]));
+    for (const line of body.items) {
+      if (line.itemId === undefined) continue;
+      const existing = currentById.get(line.itemId);
+      if (!existing) throw badRequest("A purchase line does not belong to this purchase.");
+      if (existing.productId !== line.productId) throw badRequest("Existing purchase products cannot be changed; remove the line and add the correct product.");
+    }
+
+    const allocationRows = current.items.length
+      ? await tx.$queryRaw<{ purchaseItemId: number; allocatedQty: bigint | number }[]>(Prisma.sql`
+        SELECT ti."purchaseItemId",
+               COALESCE(SUM(CASE WHEN t.status = 'PENDING_APPROVAL' THEN ti."requestedQty" ELSE ti."approvedQty" END), 0) AS "allocatedQty"
+        FROM stock_transfer_items ti
+        JOIN stock_transfers t ON t.id = ti."transferId"
+        WHERE ti."purchaseItemId" IN (${Prisma.join(current.items.map(item => item.id))})
+          AND t.status NOT IN ('CANCELLED', 'REJECTED')
+        GROUP BY ti."purchaseItemId"`)
+      : [];
+    const allocatedByItem = new Map(allocationRows.map(row => [row.purchaseItemId, Number(row.allocatedQty)]));
+    let stockChanged = false;
+
+    for (const item of current.items) {
+      const requested = requestedById.get(item.id);
+      const quantityOrdered = requested?.quantity ?? 0;
+      const lineReceived = item.quantityReceived >= item.quantityOrdered;
+      const quantityReceived = !requested
+        ? 0
+        : quantityOrdered >= item.quantityOrdered
+          ? item.quantityReceived + (lineReceived ? quantityOrdered - item.quantityOrdered : 0)
+          : Math.min(item.quantityReceived, quantityOrdered);
+      const allocated = allocatedByItem.get(item.id) ?? 0;
+      if (allocated > quantityReceived) {
+        throw conflict(`A purchase line has ${allocated} unit(s) already distributed and cannot be reduced below that amount.`);
+      }
+
+      const stockDelta = quantityReceived - item.quantityReceived;
+      if (stockDelta !== 0) {
+        await applyStockChange(tx, {
+          branchId: current.branchId, productId: item.productId, delta: stockDelta, type: "PURCHASE_RECEIVED",
+          userId, referenceType: "purchase", referenceId: purchaseId,
+        });
+        stockChanged = true;
+      }
+
+      if (!requested) {
+        await tx.purchaseItem.delete({ where: { id: item.id } });
+      } else {
+        await tx.purchaseItem.update({
+          where: { id: item.id },
+          data: { quantityOrdered, quantityReceived },
+        });
+      }
+    }
+
+    const newLines = body.items.filter(item => item.itemId === undefined);
+    if (newLines.length) {
+      const products = await tx.product.findMany({
+        where: { id: { in: newLines.map(item => item.productId) }, isActive: true },
+        select: { id: true, costPrice: true },
+      });
+      if (products.length !== newLines.length) throw badRequest("One or more products are missing or inactive.");
+      for (const line of newLines) {
+        const product = products.find(item => item.id === line.productId)!;
+        await tx.purchaseItem.create({
+          data: {
+            purchaseId, productId: product.id, quantityOrdered: line.quantity,
+            quantityReceived: purchaseReceived ? line.quantity : 0, unitCost: product.costPrice,
+          },
+        });
+        if (purchaseReceived) {
+          await applyStockChange(tx, {
+            branchId: current.branchId, productId: product.id, delta: line.quantity, type: "PURCHASE_RECEIVED",
+            userId, referenceType: "purchase", referenceId: purchaseId,
+          });
+          stockChanged = true;
+        }
+      }
+    }
+
+    const items = await tx.purchaseItem.findMany({ where: { purchaseId } });
+    const hasReceived = items.some(item => item.quantityReceived > 0);
+    const complete = items.every(item => item.quantityReceived >= item.quantityOrdered);
+    const status = complete ? "RECEIVED" : hasReceived ? "PARTIALLY_RECEIVED" : "ORDERED";
+    return tx.purchase.update({
+      where: { id: purchaseId },
+      data: {
+        invoiceRef: body.invoiceRef,
+        purchaseDate: new Date(`${body.purchaseDate}T00:00:00.000Z`),
+        status,
+        ...(stockChanged && hasReceived ? { receivedById: userId, receivedAt: new Date() } : {}),
+        ...(!hasReceived ? { receivedById: null, receivedAt: null } : {}),
+      },
+      include,
+    });
+  });
+  await audit({
+    userId, action: "PURCHASE_UPDATED", entity: "purchase", entityId: purchaseId,
+    metadata: {
+      invoiceRef: updated.invoiceRef, purchaseDate: body.purchaseDate,
+      items: body.items.map(item => ({ itemId: item.itemId ?? null, productId: item.productId, quantity: item.quantity })),
+    },
+    ip: req.ip,
+  });
+  res.json({ purchase: present(updated) });
 }));
 
 const distributeArrivalSchema = z.object({
