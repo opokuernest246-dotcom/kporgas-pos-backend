@@ -94,11 +94,14 @@ inventoryRouter.get("/", asyncHandler(async (req, res) => {
 // Company and per-branch totals. Valuation = sellable units x current cost price (damaged units excluded).
 inventoryRouter.get("/summary", requireRole("MANAGER"), asyncHandler(async (_req, res) => {
   const rows = await prisma.$queryRaw<{
-    branchId: number; branchName: string; units: unknown; damaged: unknown; value: unknown; outCount: unknown; lowCount: unknown;
+    branchId: number; branchName: string; units: unknown; damaged: unknown; value: unknown;
+    sellingValue: unknown; profit: unknown; outCount: unknown; lowCount: unknown;
   }[]>(Prisma.sql`
     SELECT bi."branchId", b.name AS "branchName",
            SUM(bi.quantity) AS units, SUM(bi."damagedQty") AS damaged,
            SUM(bi.quantity * p."costPrice") AS value,
+           SUM(bi.quantity * p."sellingPrice") AS "sellingValue",
+           SUM(bi.quantity * (p."sellingPrice" - p."costPrice")) AS profit,
            COUNT(*) FILTER (WHERE bi.quantity = 0) AS "outCount",
            COUNT(*) FILTER (WHERE bi.quantity > 0 AND bi.quantity <= p."minStockLevel") AS "lowCount"
     FROM branch_inventory bi
@@ -107,15 +110,21 @@ inventoryRouter.get("/summary", requireRole("MANAGER"), asyncHandler(async (_req
     GROUP BY bi."branchId", b.name
     ORDER BY bi."branchId"`);
   const branches = rows.map(r => ({ branchId: r.branchId, branchName: r.branchName, units: num(r.units), damaged: num(r.damaged),
-    value: money2(r.value), outOfStock: num(r.outCount), lowStock: num(r.lowCount) }));
+    value: money2(r.value), sellingValue: money2(r.sellingValue), profit: money2(r.profit),
+    outOfStock: num(r.outCount), lowStock: num(r.lowCount) }));
   const total = branches.reduce((a, b) => ({
-    units: a.units + b.units, damaged: a.damaged + b.damaged, value: a.value.add(b.value),
+    units: a.units + b.units, damaged: a.damaged + b.damaged,
+    value: a.value.add(b.value), sellingValue: a.sellingValue.add(new Prisma.Decimal(b.sellingValue)),
+    profit: a.profit.add(new Prisma.Decimal(b.profit)),
     outOfStock: a.outOfStock + b.outOfStock, lowStock: a.lowStock + b.lowStock,
-  }), { units: 0, damaged: 0, value: new Prisma.Decimal(0), outOfStock: 0, lowStock: 0 });
+  }), { units: 0, damaged: 0, value: new Prisma.Decimal(0), sellingValue: new Prisma.Decimal(0),
+    profit: new Prisma.Decimal(0), outOfStock: 0, lowStock: 0 });
   const transit = await inTransitTotals();
   // Company position = branch stock + damaged + goods in transit. Transit is counted once, never at both branches.
-  res.json({ total: { ...total, value: total.value.toFixed(2), inTransitUnits: transit.units, inTransitValue: transit.value,
-    companyUnits: total.units + total.damaged + transit.units, companyValue: total.value.add(transit.value).toFixed(2) }, branches });
+  res.json({ total: { ...total, value: total.value.toFixed(2), sellingValue: total.sellingValue.toFixed(2),
+    profit: total.profit.toFixed(2), inTransitUnits: transit.units, inTransitValue: transit.value,
+    companyUnits: total.units + total.damaged + transit.units, companyValue: total.value.add(transit.value).toFixed(2),
+    companySellingValue: total.sellingValue.toFixed(2), companyProfit: total.profit.toFixed(2) }, branches });
 }));
 // Product x branch comparison.
 inventoryRouter.get("/matrix", requireRole("MANAGER"), asyncHandler(async (req, res) => {
