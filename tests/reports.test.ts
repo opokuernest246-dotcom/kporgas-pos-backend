@@ -37,8 +37,7 @@ beforeAll(async () => {
   mgr = await agentFor("q-manager@test.local"); s1 = await agentFor("q-seller@test.local");
 
   await mgr.post("/api/inventory/add-stock").set(H).send({ branchId: b1, productId: P, quantity: 20 });
-  const sup = await mgr.post("/api/suppliers").set(H).send({ name: "ZZQ Supplier" });
-  const pur = await mgr.post("/api/purchases").set(H).send({ supplierId: sup.body.supplier.id, branchId: b1, purchaseDate: today, items: [{ productId: P, quantity: 10, unitCost: "6.00" }] });
+  const pur = await mgr.post("/api/purchases").set(H).send({ branchId: b1, purchaseDate: today, items: [{ productId: P, quantity: 10, unitCost: "6.00" }] });
   await mgr.post(`/api/purchases/${pur.body.purchase.id}/receive`).set(H).send({ items: [{ itemId: pur.body.purchase.items[0].id, quantity: 10 }] });
   const sale = await s1.post("/api/sales").set(H).send({ clientRequestId: randomUUID(), items: [{ productId: P, quantity: 4 }], payment: { method: "CASH", amountTendered: "40" } });
   await mgr.post("/api/inventory/adjust").set(H).send({ branchId: b1, productId: P, newQuantity: 25, reason: "Count" });
@@ -57,8 +56,7 @@ afterAll(async () => {
   await prisma.sale.deleteMany({ where: { seller: { email: { startsWith: "q-" } } } });
   await prisma.expense.deleteMany({ where: { branchId: b1 } });
   await prisma.stockTransfer.deleteMany({ where: { fromBranchId: b1 } });
-  await prisma.purchase.deleteMany({ where: { supplier: { name: { startsWith: "ZZQ " } } } });
-  await prisma.supplier.deleteMany({ where: { name: { startsWith: "ZZQ " } } });
+  await prisma.purchase.deleteMany({ where: { branchId: { in: [b1, b2] } } });
   await prisma.stockMovement.deleteMany({ where: { product: { name: { startsWith: "ZZQ " } } } });
   await prisma.branchInventory.deleteMany({ where: { product: { name: { startsWith: "ZZQ " } } } });
   await prisma.product.deleteMany({ where: { name: { startsWith: "ZZQ " } } });
@@ -72,7 +70,7 @@ describe("daily branch report", () => {
   it("balances the stock formula and matches the live stock", async () => {
     const r = (await mgr.get(`/api/reports/daily?branchId=${b1}&date=${today}`)).body;
     const row = r.stock.rows.find((x: { name: string }) => x.name === "ZZQ Item");
-    expect(row).toMatchObject({ opening: 0, supplierReceived: 10, fromOtherBranches: 0, otherAdditions: 20, sellableReturns: 1, sold: 4, transferredOut: 5, otherDeductions: 1, closing: 21 });
+    expect(row).toMatchObject({ opening: 0, purchaseReceived: 10, fromOtherBranches: 0, otherAdditions: 20, sellableReturns: 1, sold: 4, transferredOut: 5, otherDeductions: 1, closing: 21 });
     expect(r.stock.matchesCurrentStock).toBe(true);
     expect((await prisma.branchInventory.findUniqueOrThrow({ where: { branchId_productId: { branchId: b1, productId: P } } })).quantity).toBe(21);
   });

@@ -2,8 +2,6 @@ import { z } from "zod";
 import { money } from "../../utils/money.js";
 
 export const createPurchaseSchema = z.object({
-  supplierId: z.number().int().positive(),
-  branchId: z.number().int().positive(), // receiving branch
   invoiceRef: z.string().trim().max(80).transform(v => (v === "" ? null : v)).nullable().optional(),
   purchaseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD."),
   notes: z.string().trim().max(500).transform(v => (v === "" ? null : v)).nullable().optional(),
@@ -21,6 +19,5 @@ export const receivePurchaseSchema = z.object({
 
 export const listPurchasesQuery = z.object({
   status: z.enum(["ORDERED", "PARTIALLY_RECEIVED", "RECEIVED", "CANCELLED"]).optional(),
-  supplierId: z.coerce.number().int().positive().optional(),
   branchId: z.coerce.number().int().positive().optional(),
 });

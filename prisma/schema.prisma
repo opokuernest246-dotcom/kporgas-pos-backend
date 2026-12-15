@@ -181,7 +181,6 @@ model SystemSetting {
 
   @@map("system_settings")
 }
-// ---------------- Phase 3: stock movements, suppliers, purchases ----------------
 
 enum StockMovementType {
   INITIAL_STOCK
@@ -224,25 +223,8 @@ model StockMovement {
   @@map("stock_movements")
 }
 
-model Supplier {
-  id        Int      @id @default(autoincrement())
-  name      String   @db.VarChar(150)
-  phone     String?  @db.VarChar(30)
-  email     String?  @db.VarChar(190)
-  address   String?  @db.VarChar(255)
-  isActive  Boolean  @default(true)
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
-
-  purchases Purchase[]
-
-  @@index([name])
-  @@map("suppliers")
-}
-
 model Purchase {
   id           Int            @id @default(autoincrement())
-  supplierId   Int
   branchId     Int // receiving branch
   invoiceRef   String?        @db.VarChar(80)
   purchaseDate DateTime       @db.Date
@@ -254,13 +236,11 @@ model Purchase {
   createdAt    DateTime       @default(now())
   updatedAt    DateTime       @updatedAt
 
-  supplier   Supplier       @relation(fields: [supplierId], references: [id])
   branch     Branch         @relation(fields: [branchId], references: [id])
   createdBy  User?          @relation("PurchaseCreator", fields: [createdById], references: [id], onDelete: SetNull)
   receivedBy User?          @relation("PurchaseReceiver", fields: [receivedById], references: [id], onDelete: SetNull)
   items      PurchaseItem[]
 
-  @@unique([supplierId, invoiceRef])
   @@index([branchId, status])
   @@index([purchaseDate])
   @@map("purchases")

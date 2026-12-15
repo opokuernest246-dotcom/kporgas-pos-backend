@@ -15,7 +15,6 @@ const branchCode = `SA${suffix}`;
 const branchName = `SA Branch ${suffix}`;
 const categoryName = `SA Category ${suffix}`;
 const productName = `SA Product ${suffix}`;
-const supplierName = `SA Supplier ${suffix}`;
 const secondProductName = `${productName} extra`;
 const managerEmail = `sa-manager-${suffix}@test.local`;
 const sellerEmail = `sa-seller-${suffix}@test.local`;
@@ -52,10 +51,8 @@ beforeAll(async () => {
   seller = await login(sellerEmail);
 
   expect((await manager.post("/api/inventory/add-stock").set(H).send({ branchId, productId, quantity: 20 })).status).toBe(201);
-  const supplier = await manager.post("/api/suppliers").set(H).send({ name: supplierName });
-  expect(supplier.status).toBe(201);
   const purchase = await manager.post("/api/purchases").set(H).send({
-    supplierId: supplier.body.supplier.id, branchId, purchaseDate: today,
+    branchId, purchaseDate: today,
     items: [{ productId, quantity: 10, unitCost: "6.00" }],
   });
   expect(purchase.status).toBe(201);
@@ -101,7 +98,6 @@ afterAll(async () => {
   }
   if (transferId) await prisma.stockTransfer.deleteMany({ where: { id: transferId } });
   if (purchaseId) await prisma.purchase.deleteMany({ where: { id: purchaseId } });
-  await prisma.supplier.deleteMany({ where: { name: supplierName } });
   if (productId) {
     await prisma.stockMovement.deleteMany({ where: { productId } });
     await prisma.branchInventory.deleteMany({ where: { productId } });
@@ -134,7 +130,7 @@ describe("stock audit", () => {
     expect(response.status).toBe(200);
     const row = response.body.rows.find((item: { productId: number }) => item.productId === productId);
     expect(row).toMatchObject({
-      opening: 0, supplierReceived: 10, fromOtherBranches: 0, otherAdditions: 20, sellableReturns: 1,
+      opening: 0, purchaseReceived: 10, fromOtherBranches: 0, otherAdditions: 20, sellableReturns: 1,
       sold: 4, transferredOut: 5, otherDeductions: 1, closing: 21, leftNow: 21, matchesLive: true,
     });
     expect(response.body.productTotals[0]).toMatchObject({ received: 11, sold: 4, transferredOut: 5, leftNow: 21 });

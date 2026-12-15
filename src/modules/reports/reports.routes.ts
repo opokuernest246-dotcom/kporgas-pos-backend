@@ -60,13 +60,13 @@ reportsRouter.get("/stock-audit/export", asyncHandler(async (req, res) => {
   }
   const exportRows = rows.map(row => ({
     ...row,
-    received: row.supplierReceived + row.fromOtherBranches + row.sellableReturns,
+    received: row.purchaseReceived + row.fromOtherBranches + row.sellableReturns,
     matchesLive: row.matchesLive === null ? "n/a" : row.matchesLive ? "Yes" : "No",
   }));
   const columns = [
     { header: "Branch", key: "branchName" }, { header: "Product", key: "productName", width: 28 },
     { header: "Category", key: "categoryName" }, { header: "Opening", key: "opening" },
-    { header: "Supplier received", key: "supplierReceived" }, { header: "From branches", key: "fromOtherBranches" },
+    { header: "Purchase received", key: "purchaseReceived" }, { header: "From branches", key: "fromOtherBranches" },
     { header: "Returns", key: "sellableReturns" }, { header: "Other additions", key: "otherAdditions" },
     { header: "Received", key: "received" }, { header: "Sold", key: "sold" }, { header: "Sent out", key: "transferredOut" },
     { header: "Other deductions", key: "otherDeductions" }, { header: "Closing", key: "closing" },
@@ -116,8 +116,13 @@ reportsRouter.get("/daily/export", asyncHandler(async (req, res) => {
   const r = await dailyReport(q.branchId, q.date ?? todayStr());
   const rowsOf = (o: object) => Object.entries(o).map(([metric, value]) => ({ metric, value: value as string | number | null }));
   await sendExport(res, exportFormat(req.query.format), `daily-${r.branch.code}-${r.date}`, `${r.branch.name} daily closing report ${r.date}`, [
-    { title: "Stock", columns: [{ header: "Product", key: "name", width: 28 }, { header: "Opening", key: "opening" }, { header: "Supplier", key: "supplierReceived" }, { header: "From branches", key: "fromOtherBranches" }, { header: "Other +", key: "otherAdditions" },
-      { header: "Returns", key: "sellableReturns" }, { header: "Sold", key: "sold" }, { header: "Transferred out", key: "transferredOut" }, { header: "Other -", key: "otherDeductions" }, { header: "Closing", key: "closing" }], rows: r.stock.rows },
+    { title: "Stock", columns: [
+      { header: "Product", key: "name", width: 28 }, { header: "Opening", key: "opening" },
+      { header: "Purchase received", key: "purchaseReceived" }, { header: "From branches", key: "fromOtherBranches" },
+      { header: "Other +", key: "otherAdditions" }, { header: "Returns", key: "sellableReturns" },
+      { header: "Sold", key: "sold" }, { header: "Transferred out", key: "transferredOut" },
+      { header: "Other -", key: "otherDeductions" }, { header: "Closing", key: "closing" },
+    ], rows: r.stock.rows },
     { title: "Sales", columns: [{ header: "Metric", key: "metric", width: 24 }, { header: "Value", key: "value" }], rows: rowsOf(r.sales) },
     { title: "Financial", columns: [{ header: "Metric", key: "metric", width: 24 }, { header: "Value", key: "value" }], rows: rowsOf(r.financial) },
     { title: "Transfers", columns: [{ header: "Reference", key: "reference" }, { header: "From", key: "from" }, { header: "To", key: "to" }, { header: "Status", key: "status" }], rows: r.transfers.rows.map(t => ({ reference: t.reference, from: t.from, to: t.to, status: t.status })) },

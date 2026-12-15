@@ -46,13 +46,13 @@ export async function dailyReport(branchId: number, date: string) {
     prisma.branchInventory.findMany({ where: { branchId }, select: { productId: true, quantity: true } }),
   ]);
 
-  type Row = { productId: number; opening: number; supplierReceived: number; fromOtherBranches: number; otherAdditions: number; sellableReturns: number; sold: number; transferredOut: number; otherDeductions: number };
+  type Row = { productId: number; opening: number; purchaseReceived: number; fromOtherBranches: number; otherAdditions: number; sellableReturns: number; sold: number; transferredOut: number; otherDeductions: number };
   const rows = new Map<number, Row>();
-  const get = (id: number): Row => { let r = rows.get(id); if (!r) { r = { productId: id, opening: 0, supplierReceived: 0, fromOtherBranches: 0, otherAdditions: 0, sellableReturns: 0, sold: 0, transferredOut: 0, otherDeductions: 0 }; rows.set(id, r); } return r; };
+  const get = (id: number): Row => { let r = rows.get(id); if (!r) { r = { productId: id, opening: 0, purchaseReceived: 0, fromOtherBranches: 0, otherAdditions: 0, sellableReturns: 0, sold: 0, transferredOut: 0, otherDeductions: 0 }; rows.set(id, r); } return r; };
   for (const o of opening) get(o.productId).opening = Number(o.qty);
   for (const m of moves) {
     const r = get(m.productId), q = Number(m.qty);
-    if (m.type === "PURCHASE_RECEIVED") r.supplierReceived += q;
+    if (m.type === "PURCHASE_RECEIVED") r.purchaseReceived += q;
     else if (m.type === "TRANSFER_RECEIVED") r.fromOtherBranches += q;
     else if (m.type === "RETURN") r.sellableReturns += q;
     else if (m.type === "SALE") r.sold += -q;
@@ -63,8 +63,8 @@ export async function dailyReport(branchId: number, date: string) {
   const names = new Map((await prisma.product.findMany({ where: { id: { in: [...rows.keys()] } }, select: { id: true, name: true } })).map(p => [p.id, p.name]));
   // Closing Stock = Opening + Received + Other Additions + Sellable Returns - Units Sold - Transferred Out - Other Deductions
   const stockRows = [...rows.values()].map(r => ({ ...r, name: names.get(r.productId) ?? `#${r.productId}`,
-    closing: r.opening + r.supplierReceived + r.fromOtherBranches + r.otherAdditions + r.sellableReturns - r.sold - r.transferredOut - r.otherDeductions }))
-    .filter(r => r.opening !== 0 || r.closing !== 0 || r.supplierReceived || r.fromOtherBranches || r.otherAdditions || r.sellableReturns || r.sold || r.transferredOut || r.otherDeductions)
+    closing: r.opening + r.purchaseReceived + r.fromOtherBranches + r.otherAdditions + r.sellableReturns - r.sold - r.transferredOut - r.otherDeductions }))
+    .filter(r => r.opening !== 0 || r.closing !== 0 || r.purchaseReceived || r.fromOtherBranches || r.otherAdditions || r.sellableReturns || r.sold || r.transferredOut || r.otherDeductions)
     .sort((a, b) => a.name.localeCompare(b.name));
   const sum = (k: keyof Row | "closing") => stockRows.reduce((n, r) => n + (k === "closing" ? r.closing : r[k] as number), 0);
   const isTodayOrLater = date >= todayStr();
@@ -103,7 +103,7 @@ export async function dailyReport(branchId: number, date: string) {
 
   return {
     branch, date, closing: closing ? { status: closing.status, closedAt: closing.closedAt, notes: closing.notes } : null,
-    stock: { rows: stockRows, totals: { opening: sum("opening"), supplierReceived: sum("supplierReceived"), fromOtherBranches: sum("fromOtherBranches"), otherAdditions: sum("otherAdditions"),
+    stock: { rows: stockRows, totals: { opening: sum("opening"), purchaseReceived: sum("purchaseReceived"), fromOtherBranches: sum("fromOtherBranches"), otherAdditions: sum("otherAdditions"),
       sellableReturns: sum("sellableReturns"), sold: sum("sold"), transferredOut: sum("transferredOut"), otherDeductions: sum("otherDeductions"), closing: sum("closing") }, matchesCurrentStock: matchesCurrent },
     sales: { transactions: agg._count, totalSales: f2(d(agg._sum.total)), cash: pm("CASH"), mobileMoney: pm("MOBILE_MONEY"), card: pm("CARD"), other: pm("OTHER"),
       discounts: f2(d(agg._sum.discountAmount)), taxes: f2(d(agg._sum.taxAmount)), refunds: f2(d(refRow?.a)), refundCount: Number(refRow?.n ?? 0) },

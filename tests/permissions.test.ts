@@ -10,13 +10,13 @@ let seller: ReturnType<typeof request.agent>;
 
 // Every Manager-only endpoint must refuse a Seller (403) and an anonymous caller (401), on the server.
 const MANAGER_GET = [
-  "/api/manager/overview", "/api/users", "/api/inventory/summary", "/api/inventory/matrix", "/api/inventory/movements", "/api/suppliers", "/api/purchases",
+  "/api/manager/overview", "/api/users", "/api/inventory/summary", "/api/inventory/matrix", "/api/inventory/movements", "/api/purchases",
   "/api/sms-logs", "/api/payments", "/api/expenses", "/api/expenses/export", "/api/reports/company", "/api/reports/company/export", "/api/reports/dashboard",
   "/api/reports/daily?branchId=1", "/api/reports/daily/closings", "/api/reports/stock-audit", "/api/reports/stock-audit/export",
   "/api/transfers/summary", "/api/settings/tax", "/api/settings/payment-methods",
 ];
 const MANAGER_POST = [
-  "/api/branches", "/api/users", "/api/categories", "/api/products", "/api/discount-rules", "/api/suppliers", "/api/purchases", "/api/purchases/1/receive",
+  "/api/branches", "/api/users", "/api/categories", "/api/products", "/api/discount-rules", "/api/purchases", "/api/purchases/1/receive",
   "/api/inventory/add-stock", "/api/inventory/adjust", "/api/transfers", "/api/transfers/1/approve", "/api/transfers/1/reject", "/api/transfers/1/dispatch",
   "/api/transfers/1/discrepancy", "/api/expenses", "/api/expenses/1/void", "/api/returns/1/approve", "/api/returns/1/reject", "/api/payments/1/reconcile",
   "/api/reports/daily/close", "/api/reports/daily/reopen",

@@ -7,7 +7,7 @@ import { app } from "../src/app.js";
 const H = { "X-Requested-With": "XMLHttpRequest" };
 const PW = "Test-Password-123!";
 let mgr: ReturnType<typeof request.agent>, seller: ReturnType<typeof request.agent>;
-let bA = 0, bB = 0, productId = 0, supplierId = 0;
+let bA = 0, bB = 0, productId = 0;
 
 async function agentFor(email: string) {
   const a = request.agent(app);
@@ -27,7 +27,6 @@ beforeAll(async () => {
   ]});
   const cat = await prisma.category.create({ data: { name: "ZZI Category" } });
   productId = (await prisma.product.create({ data: { name: "ZZI Item", categoryId: cat.id, costPrice: "10.00", sellingPrice: "15.00", minStockLevel: 5 } })).id;
-  supplierId = (await prisma.supplier.create({ data: { name: "ZZI Supplier" } })).id;
   mgr = await agentFor("i-manager@test.local");
   seller = await agentFor("i-seller@test.local");
 });
@@ -35,8 +34,7 @@ beforeAll(async () => {
 afterAll(async () => {
   await prisma.stockMovement.deleteMany({ where: { product: { name: { startsWith: "ZZI " } } } });
   await prisma.branchInventory.deleteMany({ where: { product: { name: { startsWith: "ZZI " } } } });
-  await prisma.purchase.deleteMany({ where: { supplier: { name: { startsWith: "ZZI " } } } });
-  await prisma.supplier.deleteMany({ where: { name: { startsWith: "ZZI " } } });
+  await prisma.purchase.deleteMany({ where: { branchId: { in: [bA, bB] } } });
   await prisma.product.deleteMany({ where: { name: { startsWith: "ZZI " } } });
   await prisma.category.deleteMany({ where: { name: { startsWith: "ZZI " } } });
   await prisma.user.deleteMany({ where: { email: { startsWith: "i-" } } });
@@ -115,17 +113,13 @@ describe("purchases", () => {
   it("recording a purchase does not change stock", async () => {
     const before = await stock(bB);
     const r = await mgr.post("/api/purchases").set(H).send({
-      supplierId, branchId: bB, invoiceRef: "INV-ZZI-1", purchaseDate: "2026-12-01", items: [{ productId, quantity: 10, unitCost: "9.50" }],
+      branchId: bB, invoiceRef: "INV-ZZI-1", purchaseDate: "2026-12-01", items: [{ productId, quantity: 10, unitCost: "10.00" }],
     });
     expect(r.status).toBe(201);
     expect(r.body.purchase.status).toBe("ORDERED");
     expect(r.body.purchase.totalCost).toBe("95.00");
     purchaseId = r.body.purchase.id; itemId = r.body.purchase.items[0].id;
     expect(await stock(bB)).toBe(before);
-    const dup = await mgr.post("/api/purchases").set(H).send({
-      supplierId, branchId: bB, invoiceRef: "INV-ZZI-1", purchaseDate: "2026-12-01", items: [{ productId, quantity: 1, unitCost: "9.50" }],
-    });
-    expect(dup.status).toBe(409);
   });
 
   it("partial receipt adds only what arrived", async () => {

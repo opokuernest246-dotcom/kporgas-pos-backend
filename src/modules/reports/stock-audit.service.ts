@@ -23,7 +23,7 @@ type StockAuditRow = {
   categoryId: number;
   categoryName: string;
   opening: number;
-  supplierReceived: number;
+  purchaseReceived: number;
   fromOtherBranches: number;
   otherAdditions: number;
   sellableReturns: number;
@@ -41,7 +41,7 @@ type StockAuditRow = {
 };
 
 const quantityKeys = [
-  "opening", "supplierReceived", "fromOtherBranches", "otherAdditions", "sellableReturns", "sold",
+  "opening", "purchaseReceived", "fromOtherBranches", "otherAdditions", "sellableReturns", "sold",
   "transferredOut", "otherDeductions", "closing", "leftNow", "reservedQty", "damagedQty", "unitsInTransit",
 ] as const;
 type QuantityKey = typeof quantityKeys[number];
@@ -53,7 +53,7 @@ function totals(rows: StockAuditRow[]) {
   const valueAtCost = rows.reduce((sum, row) => sum.add(row.valueAtCost), new D(0));
   return {
     ...quantities,
-    received: quantities.supplierReceived + quantities.fromOtherBranches + quantities.sellableReturns,
+    received: quantities.purchaseReceived + quantities.fromOtherBranches + quantities.sellableReturns,
     valueAtCost: valueAtCost.toFixed(2),
     mismatchCount: rows.filter(row => row.matchesLive === false).length,
   };
@@ -115,7 +115,7 @@ export async function stockAudit(filters: StockAuditFilters) {
       rowsByKey.set(keyOf(branch.id, product.id), {
         branchId: branch.id, branchName: branch.name, productId: product.id, productName: product.name,
         categoryId: product.categoryId, categoryName: product.category.name,
-        opening: 0, supplierReceived: 0, fromOtherBranches: 0, otherAdditions: 0, sellableReturns: 0,
+        opening: 0, purchaseReceived: 0, fromOtherBranches: 0, otherAdditions: 0, sellableReturns: 0,
         sold: 0, transferredOut: 0, otherDeductions: 0, closing: 0, leftNow: 0, reservedQty: 0, damagedQty: 0,
         matchesLive: null, unitsInTransit: 0, costPrice: product.costPrice.toFixed(2), valueAtCost: "0.00",
       });
@@ -129,7 +129,7 @@ export async function stockAudit(filters: StockAuditFilters) {
     const row = rowsByKey.get(keyOf(movement.branchId, movement.productId));
     if (!row) continue;
     const quantity = Number(movement.qty);
-    if (movement.type === "PURCHASE_RECEIVED") row.supplierReceived += quantity;
+    if (movement.type === "PURCHASE_RECEIVED") row.purchaseReceived += quantity;
     else if (movement.type === "TRANSFER_RECEIVED") row.fromOtherBranches += quantity;
     else if (movement.type === "RETURN") row.sellableReturns += quantity;
     else if (movement.type === "SALE") row.sold -= quantity;
@@ -152,7 +152,7 @@ export async function stockAudit(filters: StockAuditFilters) {
 
   const compareLive = filters.to >= todayStr();
   const allRows = [...rowsByKey.values()].map(row => {
-    const closing = row.opening + row.supplierReceived + row.fromOtherBranches + row.otherAdditions + row.sellableReturns
+    const closing = row.opening + row.purchaseReceived + row.fromOtherBranches + row.otherAdditions + row.sellableReturns
       - row.sold - row.transferredOut - row.otherDeductions;
     return {
       ...row, closing, matchesLive: compareLive ? closing === row.leftNow : null,
@@ -169,7 +169,7 @@ export async function stockAudit(filters: StockAuditFilters) {
     const sums = totals(productRows);
     return {
       productId: product.id, productName: product.name, categoryId: product.categoryId, categoryName: product.category.name,
-      received: sums.supplierReceived + sums.fromOtherBranches + sums.sellableReturns,
+      received: sums.purchaseReceived + sums.fromOtherBranches + sums.sellableReturns,
       sold: sums.sold, transferredOut: sums.transferredOut, leftNow: sums.leftNow,
       unitsInTransit: sums.unitsInTransit, valueAtCost: sums.valueAtCost,
     };

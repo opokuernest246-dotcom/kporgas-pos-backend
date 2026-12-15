@@ -14,7 +14,6 @@ export const purchasesRouter = Router();
 purchasesRouter.use(requireRole("MANAGER"));
 
 const include = {
-  supplier: { select: { id: true, name: true } },
   branch: { select: { id: true, name: true } },
   items: { include: { product: { select: { id: true, name: true } } }, orderBy: { id: "asc" as const } },
 } satisfies Prisma.PurchaseInclude;
@@ -22,7 +21,7 @@ const include = {
 type Full = Prisma.PurchaseGetPayload<{ include: typeof include }>;
 const present = (p: Full) => ({
   id: p.id, status: p.status, invoiceRef: p.invoiceRef, notes: p.notes, createdAt: p.createdAt, receivedAt: p.receivedAt,
-  purchaseDate: p.purchaseDate.toISOString().slice(0, 10), supplier: p.supplier, branch: p.branch,
+  purchaseDate: p.purchaseDate.toISOString().slice(0, 10), branch: p.branch,
   totalCost: p.items.reduce((s, i) => s.add(i.unitCost.mul(i.quantityOrdered)), new Prisma.Decimal(0)).toFixed(2),
   items: p.items.map(i => ({ id: i.id, productId: i.productId, productName: i.product.name, quantityOrdered: i.quantityOrdered,
     quantityReceived: i.quantityReceived, unitCost: i.unitCost.toFixed(2) })),
@@ -47,25 +46,32 @@ purchasesRouter.get("/:purchaseId", asyncHandler(async (req, res) => {
 // Recording a purchase does NOT change stock. Stock changes only when goods are confirmed received.
 purchasesRouter.post("/", validateBody(createPurchaseSchema), asyncHandler(async (req, res) => {
   const b = req.body as ReturnType<typeof createPurchaseSchema.parse>;
-  const [supplier, branch, products] = await Promise.all([
-    prisma.supplier.findUnique({ where: { id: b.supplierId } }),
-    prisma.branch.findUnique({ where: { id: b.branchId } }),
-    prisma.product.findMany({ where: { id: { in: b.items.map(i => i.productId) }, isActive: true }, select: { id: true } }),
+  const [requestedBranch, products] = await Promise.all([
+    prisma.branch.findFirst({ where: { isActive: true }, orderBy: { id: "asc" } }),
+    prisma.product.findMany({ where: { id: { in: b.items.map(i => i.productId) }, isActive: true }, select: { id: true, costPrice: true } }),
   ]);
-  if (!supplier || !supplier.isActive) throw badRequest("Choose an active supplier.");
-  if (!branch || !branch.isActive) throw badRequest("Choose an active receiving branch.");
+  if (requestedBranch && !requestedBranch.isActive) throw badRequest("Choose an active receiving branch.");
   if (products.length !== b.items.length) throw badRequest("One or more products are missing or inactive.");
+  for (const item of b.items) {
+    const product = products.find(p => p.id === item.productId);
+    if (!product || new Prisma.Decimal(item.unitCost).cmp(product.costPrice) !== 0) {
+      throw badRequest("Purchase prices must match the fixed registered cost price.");
+    }
+  }
+
+  const branch = requestedBranch;
+  if (!branch) throw badRequest("Create at least one active branch before adding stock.");
 
   const purchase = await prisma.purchase.create({
     data: {
-      supplierId: b.supplierId, branchId: b.branchId, invoiceRef: b.invoiceRef ?? null, notes: b.notes ?? null,
+      branchId: branch.id, invoiceRef: b.invoiceRef ?? null, notes: b.notes ?? null,
       purchaseDate: new Date(`${b.purchaseDate}T00:00:00.000Z`), createdById: req.auth!.user.id,
       items: { create: b.items.map(i => ({ productId: i.productId, quantityOrdered: i.quantity, unitCost: i.unitCost })) },
     },
     include,
   });
   await audit({ userId: req.auth!.user.id, action: "PURCHASE_CREATED", entity: "purchase", entityId: purchase.id,
-    metadata: { supplierId: b.supplierId, branchId: b.branchId, invoiceRef: purchase.invoiceRef }, ip: req.ip });
+    metadata: { branchId: branch.id, invoiceRef: purchase.invoiceRef }, ip: req.ip });
   res.status(201).json({ purchase: present(purchase) });
 }));
 
