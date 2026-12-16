@@ -9,7 +9,7 @@ const H = { "X-Requested-With": "XMLHttpRequest" };
 const PW = "Test-Password-123!";
 type Agent = ReturnType<typeof request.agent>;
 let mgr: Agent, s1: Agent, s2: Agent;
-let b1 = 0, P = 0, saleId = 0, saleItemId = 0;
+let b1 = 0, P = 0, saleId = 0, saleItemId = 0, companyOperationId = 0;
 
 async function agentFor(email: string) {
   const a = request.agent(app);
@@ -43,6 +43,8 @@ afterAll(async () => {
   await prisma.refund.deleteMany({ where: { sale: { seller: { email: { startsWith: "r-" } } } } });
   await prisma.saleReturn.deleteMany({ where: { branchId: b1 } });
   await prisma.sale.deleteMany({ where: { seller: { email: { startsWith: "r-" } } } });
+  await prisma.capitalOperation.deleteMany({ where: { branchId: b1 } });
+  if (companyOperationId) await prisma.capitalOperation.deleteMany({ where: { id: companyOperationId } });
   await prisma.expense.deleteMany({ where: { branchId: b1 } });
   await prisma.stockMovement.deleteMany({ where: { product: { name: { startsWith: "ZZR " } } } });
   await prisma.branchInventory.deleteMany({ where: { product: { name: { startsWith: "ZZR " } } } });
@@ -144,5 +146,62 @@ describe("expenses", () => {
     expect(r.status).toBe(200);
     expect(r.headers["content-type"]).toContain("spreadsheetml");
     expect((r.body as Buffer).subarray(0, 2).toString()).toBe("PK"); // xlsx is a zip
+  });
+});
+
+describe("capital tracking", () => {
+  const today = new Date().toISOString().slice(0, 10);
+
+  it("calculates new and actual capital for the selected branch and period", async () => {
+    expect((await s1.post("/api/capital-tracking").set(H).send({})).status).toBe(403);
+    const saved = await mgr.post("/api/capital-tracking").set(H).send({
+      branchId: b1,
+      periodStart: today,
+      periodEnd: today,
+      oldCapital: "1000.00",
+      cashIn: "100.00",
+      newLoad: "50.00",
+      expenses: "25.00",
+    });
+    expect(saved.status).toBe(201);
+    expect(saved.body.operation.newCapital).toBe("875.00");
+    expect(saved.body.operation.actualCapital).toBe("925.00");
+
+    const list = await mgr.get(`/api/capital-tracking?branchId=${b1}&from=${today}&to=${today}`);
+    expect(list.status).toBe(200);
+    expect(list.body.operations).toHaveLength(1);
+    expect(list.body.operations[0].branchName).toBe("TR Branch");
+  });
+
+  it("creates a company-wide operation without a branch", async () => {
+    const saved = await mgr.post("/api/capital-tracking").set(H).send({
+      periodStart: today,
+      periodEnd: today,
+      oldCapital: "500.00",
+      cashIn: "50.00",
+      newLoad: "20.00",
+      expenses: "10.00",
+    });
+    expect(saved.status).toBe(201);
+    companyOperationId = saved.body.operation.id;
+    expect(saved.body.operation).toMatchObject({
+      branchId: null,
+      branchName: "Company-wide",
+      newCapital: "440.00",
+      actualCapital: "460.00",
+    });
+  });
+
+  it("rejects a period whose end comes before its start", async () => {
+    const response = await mgr.post("/api/capital-tracking").set(H).send({
+      branchId: b1,
+      periodStart: "2026-12-16",
+      periodEnd: "2026-12-15",
+      oldCapital: "0",
+      cashIn: "0",
+      newLoad: "0",
+      expenses: "0",
+    });
+    expect(response.status).toBe(400);
   });
 });

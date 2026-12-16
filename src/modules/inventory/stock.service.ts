@@ -3,13 +3,6 @@ import { badRequest, conflict } from "../../utils/errors.js";
 
 export type Tx = Prisma.TransactionClient;
 export interface LockedStock { id: number; quantity: number; reservedQty: number }
-export interface LowStockEvent { branchId: number; productId: number; productName: string; quantity: number; threshold: number }
-
-async function lowStockCrossing(tx: Tx, p: { branchId: number; productId: number; before: number; after: number }) {
-  const product = await tx.product.findUnique({ where: { id: p.productId }, select: { name: true, minStockLevel: true } });
-  if (!product || p.before <= product.minStockLevel || p.after > product.minStockLevel) return undefined;
-  return { branchId: p.branchId, productId: p.productId, productName: product.name, quantity: p.after, threshold: product.minStockLevel };
-}
 
 /** Locks the branch/product stock row (SELECT ... FOR UPDATE). Returns undefined when no row exists. */
 export async function lockStock(tx: Tx, branchId: number, productId: number): Promise<LockedStock | undefined> {
@@ -39,20 +32,17 @@ export async function applyStockChange(tx: Tx, p: {
 
   const after = row.quantity + p.delta;
   if (after < 0) throw conflict(`Not enough stock. Available: ${row.quantity - row.reservedQty}.`);
-  if (after < row.reservedQty) throw conflict(`${row.reservedQty} unit(s) are held for pending payments or transfers; stock cannot drop below that.`);
+  if (after < row.reservedQty) throw conflict(`${row.reservedQty} unit(s) are reserved for transfers; stock cannot drop below that.`);
 
   await tx.branchInventory.update({ where: { id: row.id }, data: { quantity: after } });
   const m = await tx.stockMovement.create({ data: {
     branchId: p.branchId, productId: p.productId, type: p.type, quantityChange: p.delta, balanceAfter: after,
     referenceType: p.referenceType, referenceId: p.referenceId?.toString(), createdById: p.userId ?? null,
   }});
-  const lowStockEvent = p.type === "SALE"
-    ? await lowStockCrossing(tx, { branchId: p.branchId, productId: p.productId, before: row.quantity, after })
-    : undefined;
-  return { before: row.quantity, after, movementId: m.id, lowStockEvent };
+  return { before: row.quantity, after, movementId: m.id };
 }
 
-/** Holds units for a payment that is still pending. Other sellers then see them as unavailable. */
+/** Reserves stock for transfers or purchases. Other stock changes cannot consume it. */
 export async function reserveStock(tx: Tx, p: { branchId: number; productId: number; quantity: number }) {
   const row = await lockStock(tx, p.branchId, p.productId);
   if (!row) throw conflict("This branch has no stock record for that product.");
@@ -65,19 +55,6 @@ export async function releaseReservation(tx: Tx, p: { branchId: number; productI
   const row = await lockStock(tx, p.branchId, p.productId);
   if (!row) return;
   await tx.branchInventory.update({ where: { id: row.id }, data: { reservedQty: Math.max(0, row.reservedQty - p.quantity) } });
-}
-
-/** A verified payment turns its reservation into a real stock deduction, with a SALE movement. */
-export async function settleReservedSale(tx: Tx, p: { branchId: number; productId: number; quantity: number; saleId: number; userId?: number | null }) {
-  const row = await lockStock(tx, p.branchId, p.productId);
-  if (!row || row.reservedQty < p.quantity || row.quantity < p.quantity) throw conflict("Reserved stock is no longer available for this sale.");
-  const after = row.quantity - p.quantity;
-  await tx.branchInventory.update({ where: { id: row.id }, data: { quantity: after, reservedQty: row.reservedQty - p.quantity } });
-  await tx.stockMovement.create({ data: {
-    branchId: p.branchId, productId: p.productId, type: "SALE", quantityChange: -p.quantity, balanceAfter: after,
-    referenceType: "sale", referenceId: String(p.saleId), createdById: p.userId ?? null,
-  }});
-  return lowStockCrossing(tx, { branchId: p.branchId, productId: p.productId, before: row.quantity, after });
 }
 
 /** Dispatch of an approved transfer: reserved units leave the sending branch (TRANSFER_DISPATCHED movement). */

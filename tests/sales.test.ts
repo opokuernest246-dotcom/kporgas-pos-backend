@@ -9,8 +9,7 @@ const H = { "X-Requested-With": "XMLHttpRequest" };
 const PW = "Test-Password-123!";
 type Agent = ReturnType<typeof request.agent>;
 let mgr: Agent, s1: Agent, s1b: Agent, s2: Agent;
-let bA = 0, bB = 0, P1 = 0, P2 = 0, P3 = 0, s1Id = 0;
-const managerPhone = "+233241234568";
+let bA = 0, bB = 0, P1 = 0, P2 = 0, s1Id = 0;
 
 async function agentFor(email: string) {
   const a = request.agent(app);
@@ -23,22 +22,12 @@ const sell = (a: Agent, body: Record<string, unknown>) =>
   a.post("/api/sales").set(H).send({ clientRequestId: randomUUID(), payment: { method: "CASH", amountTendered: "1000" }, ...body });
 const setTax = (enabled: boolean, ratePercent = "10", mode = "EXCLUSIVE") =>
   mgr.put("/api/settings/tax").set(H).send({ enabled, name: "VAT", ratePercent, mode });
-const waitForLowStockCount = async (minimum: number) => {
-  const end = Date.now() + 3000;
-  while (Date.now() < end) {
-    const count = await prisma.smsLog.count({ where: { purpose: "LOW_STOCK", recipient: managerPhone } });
-    if (count >= minimum) return count;
-    await new Promise(resolve => setTimeout(resolve, 50));
-  }
-  return prisma.smsLog.count({ where: { purpose: "LOW_STOCK", recipient: managerPhone } });
-};
-
 beforeAll(async () => {
   const hash = await argon2.hash(PW, { type: argon2.argon2id });
   bA = (await prisma.branch.create({ data: { code: "TS1", name: "TS Branch A" } })).id;
   bB = (await prisma.branch.create({ data: { code: "TS2", name: "TS Branch B" } })).id;
   await prisma.user.createMany({ data: [
-    { name: "S Manager", email: "s-manager@test.local", phone: managerPhone, passwordHash: hash, role: "MANAGER" },
+    { name: "S Manager", email: "s-manager@test.local", passwordHash: hash, role: "MANAGER" },
     { name: "S Seller 1", email: "s-seller1@test.local", passwordHash: hash, role: "SELLER", branchId: bA },
     { name: "S Seller 1b", email: "s-seller1b@test.local", passwordHash: hash, role: "SELLER", branchId: bA },
     { name: "S Seller 2", email: "s-seller2@test.local", passwordHash: hash, role: "SELLER", branchId: bB },
@@ -47,19 +36,15 @@ beforeAll(async () => {
   const cat = await prisma.category.create({ data: { name: "ZZS Category" } });
   P1 = (await prisma.product.create({ data: { name: "ZZS Alpha", categoryId: cat.id, costPrice: "6.00", sellingPrice: "10.00", minStockLevel: 2 } })).id;
   P2 = (await prisma.product.create({ data: { name: "ZZS Beta", categoryId: cat.id, costPrice: "3.00", sellingPrice: "5.50" } })).id;
-  P3 = (await prisma.product.create({ data: { name: "ZZS Low Stock", categoryId: cat.id, costPrice: "2.00", sellingPrice: "4.00", minStockLevel: 2 } })).id;
   mgr = await agentFor("s-manager@test.local");
   s1 = await agentFor("s-seller1@test.local");
   s1b = await agentFor("s-seller1b@test.local");
   s2 = await agentFor("s-seller2@test.local");
   await mgr.post("/api/inventory/add-stock").set(H).send({ branchId: bA, productId: P1, quantity: 50 });
   await mgr.post("/api/inventory/add-stock").set(H).send({ branchId: bA, productId: P2, quantity: 10 });
-  await mgr.post("/api/inventory/add-stock").set(H).send({ branchId: bA, productId: P3, quantity: 3 });
 });
 
 afterAll(async () => {
-  const users = await prisma.user.findMany({ where: { email: { startsWith: "s-" } }, select: { id: true } });
-  await prisma.smsLog.deleteMany({ where: { sentById: { in: users.map(user => user.id) } } });
   await prisma.sale.deleteMany({ where: { seller: { email: { startsWith: "s-" } } } });
   await prisma.customer.deleteMany({ where: { phone: "+233241234567" } });
   await prisma.stockMovement.deleteMany({ where: { product: { name: { startsWith: "ZZS " } } } });
@@ -88,22 +73,19 @@ describe("selling", () => {
     expect(m).toMatchObject({ quantityChange: -3, referenceType: "sale", referenceId: String(r.body.sale.id) });
   });
 
-  it("sends one low-stock SMS on threshold crossing and rearms after restocking", async () => {
-    const where = { purpose: "LOW_STOCK" as const, recipient: managerPhone };
-    const baseline = await prisma.smsLog.count({ where });
-    expect((await sell(s1, { items: [{ productId: P3, quantity: 1 }] })).status).toBe(201);
-    expect(await waitForLowStockCount(baseline + 1)).toBe(baseline + 1);
-    const first = await prisma.smsLog.findFirst({ where, orderBy: { id: "desc" } });
-    expect(first?.content).toContain("ZZS Low Stock at TS Branch A: 2 left (min 2)");
+  it("accepts manually confirmed tenders and rejects electronic methods", async () => {
+    const manual = await sell(s1, {
+      items: [{ productId: P1, quantity: 1 }],
+      payment: { method: "OTHER", methodLabel: "Bank transfer", reference: "TRX-MANUAL-1" },
+    });
+    expect(manual.status).toBe(201);
+    expect(manual.body.sale.payments[0]).toMatchObject({ method: "OTHER", methodLabel: "Bank transfer", status: "SUCCESSFUL" });
 
-    expect((await sell(s1, { items: [{ productId: P3, quantity: 1 }] })).status).toBe(201);
-    expect(await prisma.smsLog.count({ where })).toBe(baseline + 1);
-
-    expect((await mgr.post("/api/inventory/add-stock").set(H).send({
-      branchId: bA, productId: P3, quantity: 2, reason: "Restock alert test",
-    })).status).toBe(201);
-    expect((await sell(s1, { items: [{ productId: P3, quantity: 1 }] })).status).toBe(201);
-    expect(await waitForLowStockCount(baseline + 2)).toBe(baseline + 2);
+    const electronic = await sell(s1, {
+      items: [{ productId: P1, quantity: 1 }],
+      payment: { method: "CARD" },
+    });
+    expect(electronic.status).toBe(400);
   });
 
   it("price changes apply to future sales while history keeps the old price", async () => {

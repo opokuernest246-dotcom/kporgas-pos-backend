@@ -8,12 +8,11 @@ import { asyncHandler } from "../../utils/asyncHandler.js";
 import { audit } from "../../utils/audit.js";
 import { notFound } from "../../utils/errors.js";
 import { pageMeta, pageQuery } from "../../utils/pagination.js";
-import { createSaleSchema, previewSchema, salesQuery, receiptSmsSchema } from "./sales.schemas.js";
+import { createSaleSchema, previewSchema, salesQuery } from "./sales.schemas.js";
 import * as svc from "./sales.service.js";
 import { checkout } from "./checkout.service.js";
-import { loadReceipt, sendReceiptSms } from "../receipts/receipts.service.js";
+import { loadReceipt } from "../receipts/receipts.service.js";
 import { streamReceiptPdf } from "../receipts/receipts.pdf.js";
-import { badRequest } from "../../utils/errors.js";
 
 export const salesRouter = Router();
 salesRouter.use(requireAuth);
@@ -49,14 +48,14 @@ salesRouter.post("/preview", requireRole("SELLER"), validateBody(previewSchema),
 }));
 
 // Only Sellers sell, and always at their own assigned branch (taken from the session, never from the request).
-// 201 = paid and complete, 202 = waiting for the customer to pay (Mobile Money / Card), 200 = repeat of an earlier request.
+// 201 = completed, 200 = repeat of an earlier request.
 salesRouter.post("/", requireRole("SELLER"), validateBody(createSaleSchema), asyncHandler(async (req, res) => {
   const { sale, duplicate } = await checkout(req.auth!.user, req.body);
   if (!duplicate) {
-    await audit({ userId: req.auth!.user.id, action: sale.status === "COMPLETED" ? "SALE_CREATED" : "SALE_PENDING_PAYMENT", entity: "sale", entityId: sale.id,
+    await audit({ userId: req.auth!.user.id, action: "SALE_CREATED", entity: "sale", entityId: sale.id,
       metadata: { saleNumber: sale.saleNumber, branchId: sale.branchId, total: sale.total.toFixed(2), items: sale.items.length, method: sale.payments[0]?.method }, ip: req.ip });
   }
-  res.status(duplicate ? 200 : sale.status === "COMPLETED" ? 201 : 202).json({ sale: svc.presentSale(sale), duplicate });
+  res.status(duplicate ? 200 : 201).json({ sale: svc.presentSale(sale), duplicate });
 }));
 
 salesRouter.get("/", asyncHandler(async (req, res) => {
@@ -88,29 +87,12 @@ salesRouter.get("/:saleId", asyncHandler(async (req, res) => {
   res.json({ sale: svc.presentSale(sale) });
 }));
 
-const receiptView = (r: Awaited<ReturnType<typeof loadReceipt>>) => ({ ...r, sms: r.sms && { ...r.sms, recipient: r.sms.recipient } });
-
 salesRouter.get("/:saleId/receipt", asyncHandler(async (req, res) => {
   const sale = await svc.getSaleForUser(req.auth!.user, Number(req.params.saleId));
-  res.json({ receipt: receiptView(await loadReceipt(sale.id)) });
+  res.json({ receipt: await loadReceipt(sale.id) });
 }));
 
 salesRouter.get("/:saleId/receipt.pdf", asyncHandler(async (req, res) => {
   const sale = await svc.getSaleForUser(req.auth!.user, Number(req.params.saleId));
   streamReceiptPdf(await loadReceipt(sale.id), res);
-}));
-
-// Resend by SMS. Sellers: own sales only, limited number of sends. Managers: any sale.
-salesRouter.post("/:saleId/receipt/sms", validateBody(receiptSmsSchema), asyncHandler(async (req, res) => {
-  const user = req.auth!.user;
-  const sale = await svc.getSaleForUser(user, Number(req.params.saleId));
-  const to = req.body.phone ?? sale.customerPhone;
-  if (!to) throw badRequest("Enter the customer's phone number.");
-  const log = await sendReceiptSms(sale.id, { to, sentById: user.id, isManager: user.role === "MANAGER" });
-  if (!sale.customerPhone && req.body.phone) {
-    await prisma.sale.update({ where: { id: sale.id }, data: { customerPhone: req.body.phone } });
-  }
-  await audit({ userId: user.id, action: "RECEIPT_SMS_SENT", entity: "sale", entityId: sale.id, metadata: { status: log.status }, ip: req.ip });
-  // SUBMITTED means the gateway accepted it. It is not proof of delivery; that only comes from the provider's status check.
-  res.json({ sms: { id: log.id, status: log.status, error: log.error, recipient: log.recipient } });
 }));

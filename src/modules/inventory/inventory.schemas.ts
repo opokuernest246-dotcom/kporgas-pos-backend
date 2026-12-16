@@ -8,6 +8,15 @@ export const addStockSchema = z.object({
   quantity: z.number().int().min(1).max(1_000_000),
 });
 
+export const receiveStockSchema = z.object({
+  branchId: z.number().int().positive(),
+  items: z.array(z.object({
+    productId: z.number().int().positive(),
+    quantity: z.number().int().min(1).max(1_000_000),
+  })).min(1).max(200)
+    .refine(items => new Set(items.map(item => item.productId)).size === items.length, "Each product can appear only once."),
+});
+
 export const adjustStockSchema = z.object({
   branchId: z.number().int().positive(),
   productId: z.number().int().positive(),

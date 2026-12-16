@@ -2,10 +2,7 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "../../config/db.js";
 import type { AuthUser } from "../../types/express.js";
 import { AppError, badRequest, conflict, forbidden, notFound } from "../../utils/errors.js";
-import { alertManagersForLowStock } from "../inventory/low-stock-alerts.js";
-import { applyStockChange, type LowStockEvent } from "../inventory/stock.service.js";
-import { afterSaleCompleted } from "../receipts/receipts.service.js";
-import { maskPhone } from "../sms/sms.service.js";
+import { applyStockChange } from "../inventory/stock.service.js";
 import { calculateTotals, type TaxConfig } from "./pricing.js";
 import type { CreateSaleInput } from "./sales.schemas.js";
 
@@ -29,20 +26,13 @@ export const presentSale = (s: FullSale) => ({
   items: s.items.map(i => ({ id: i.id, productId: i.productId, productName: i.productName, quantity: i.quantity,
     unitPrice: i.unitPrice.toFixed(2), lineTotal: i.lineTotal.toFixed(2) })),
   payments: s.payments.map(p => ({ id: p.id, method: p.method, methodLabel: p.methodLabel, status: p.status, amount: p.amount.toFixed(2),
-    amountTendered: p.amountTendered?.toFixed(2) ?? null, changeGiven: p.changeGiven?.toFixed(2) ?? null, paidAt: p.paidAt,
-    checkoutUrl: p.checkoutUrl, failureReason: p.failureReason, payerPhone: p.payerPhone ? maskPhone(p.payerPhone) : null })),
+    amountTendered: p.amountTendered?.toFixed(2) ?? null, changeGiven: p.changeGiven?.toFixed(2) ?? null, paidAt: p.paidAt })),
 });
 
 export async function getTaxConfig(db: Db): Promise<TaxConfig> {
   const row = await db.systemSetting.findUnique({ where: { key: "tax" } });
   const v = (row?.value ?? {}) as Partial<TaxConfig>;
   return { enabled: !!v.enabled, name: v.name ?? "Tax", ratePercent: v.ratePercent ?? "0", mode: v.mode === "INCLUSIVE" ? "INCLUSIVE" : "EXCLUSIVE" };
-}
-
-export async function getOtherPaymentMethods(db: Db): Promise<string[]> {
-  const row = await db.systemSetting.findUnique({ where: { key: "payment_methods" } });
-  const v = (row?.value ?? {}) as { other?: string[] };
-  return Array.isArray(v.other) ? v.other : [];
 }
 
 export const usableDiscountWhere = (now = new Date()): Prisma.DiscountRuleWhereInput => ({
@@ -80,7 +70,7 @@ export async function buildQuote(db: Db, items: { productId: number; quantity: n
 }
 export type Quote = Awaited<ReturnType<typeof buildQuote>>;
 
-/** Columns shared by completed and pending sales. */
+/** Sale columns and item snapshots derived from the server quote. */
 export const saleData = (q: Quote) => ({
   subtotal: q.totals.subtotal, discountRuleId: q.rule?.id ?? null, discountName: q.rule?.name ?? null, discountAmount: q.totals.discountAmount,
   taxName: q.tax.enabled ? q.tax.name : null, taxRatePercent: q.tax.enabled ? q.tax.ratePercent : null,
@@ -137,12 +127,11 @@ export async function getSaleForUser(user: AuthUser, id: number) {
   return sale;
 }
 
-/** Cash and manually-confirmed "other" payments: the sale completes immediately, in one transaction with the stock deduction. */
-export async function createCompletedSale(seller: AuthUser, input: CreateSaleInput & { payment: { method: "CASH" | "OTHER" } }) {
+/** Cash and manually confirmed tenders: the sale completes with the stock deduction in one transaction. */
+export async function createCompletedSale(seller: AuthUser, input: CreateSaleInput) {
   const prior = await findExistingByRequest(seller, input.clientRequestId);
   if (prior) return { sale: prior, duplicate: true };
 
-  const lowStockEvents: LowStockEvent[] = [];
   try {
     const sale = await prisma.$transaction(async tx => {
       const branch = await assertSellerBranch(tx, seller);
@@ -156,10 +145,7 @@ export async function createCompletedSale(seller: AuthUser, input: CreateSaleInp
         if (tendered.lt(q.totals.total)) throw badRequest("The amount received is less than the total.");
         payment = { method: "CASH", status: "SUCCESSFUL", amount: q.totals.total, amountTendered: tendered, changeGiven: tendered.sub(q.totals.total), paidAt: now };
       } else {
-        const allowed = await getOtherPaymentMethods(tx);
-        const label = allowed.find(m => m.toLowerCase() === pay.methodLabel.toLowerCase());
-        if (!label) throw badRequest("That payment method is not available.");
-        payment = { method: "OTHER", status: "SUCCESSFUL", amount: q.totals.total, methodLabel: label, externalTransactionId: pay.reference ?? null, paidAt: now };
+        payment = { method: "OTHER", status: "SUCCESSFUL", amount: q.totals.total, methodLabel: pay.methodLabel, reference: pay.reference ?? null, paidAt: now };
       }
 
       const customerId = await upsertCustomer(tx, input.customerPhone);
@@ -174,9 +160,8 @@ export async function createCompletedSale(seller: AuthUser, input: CreateSaleInp
       // Fixed product order so concurrent checkouts cannot deadlock each other.
       for (const line of [...q.lines].sort((a, b) => a.productId - b.productId)) {
         try {
-          const change = await applyStockChange(tx, { branchId: branch.id, productId: line.productId, delta: -line.quantity, type: "SALE",
+          await applyStockChange(tx, { branchId: branch.id, productId: line.productId, delta: -line.quantity, type: "SALE",
             referenceType: "sale", referenceId: created.id, userId: seller.id });
-          if (change.lowStockEvent) lowStockEvents.push(change.lowStockEvent);
         } catch (e) {
           if (e instanceof AppError && e.status === 409) throw conflict(`${line.name}: ${e.message}`);
           throw e;
@@ -184,8 +169,6 @@ export async function createCompletedSale(seller: AuthUser, input: CreateSaleInp
       }
       return tx.sale.findUniqueOrThrow({ where: { id: created.id }, include: saleInclude });
     }, { timeout: 20_000 });
-    void alertManagersForLowStock(lowStockEvents, seller.id);
-    void afterSaleCompleted(sale.id); // receipt SMS; failure never affects the sale
     return { sale, duplicate: false };
   } catch (e) {
     if (isRequestIdClash(e)) {

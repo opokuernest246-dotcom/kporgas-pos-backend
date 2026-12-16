@@ -98,9 +98,12 @@ afterAll(async () => {
   }
   if (transferId) await prisma.stockTransfer.deleteMany({ where: { id: transferId } });
   if (purchaseId) await prisma.purchase.deleteMany({ where: { id: purchaseId } });
+  const productIds = [productId, secondProductId].filter(Boolean);
+  if (productIds.length) {
+    await prisma.stockMovement.deleteMany({ where: { productId: { in: productIds } } });
+    await prisma.branchInventory.deleteMany({ where: { productId: { in: productIds } } });
+  }
   if (productId) {
-    await prisma.stockMovement.deleteMany({ where: { productId } });
-    await prisma.branchInventory.deleteMany({ where: { productId } });
     await prisma.product.deleteMany({ where: { id: productId } });
   }
   if (secondProductId) await prisma.product.deleteMany({ where: { id: secondProductId } });
@@ -182,5 +185,42 @@ describe("stock audit", () => {
         referenceType: true, referenceId: true, createdById: true, createdAt: true,
       },
     })).toEqual(movementsBefore);
+  });
+
+  it("receives a batch into one branch at fixed product costs and rolls back invalid batches", async () => {
+    const before = await prisma.branchInventory.findUnique({
+      where: { branchId_productId: { branchId, productId } },
+    });
+    const response = await manager.post("/api/inventory/receive-stock").set(H).send({
+      branchId, items: [{ productId, quantity: 3 }, { productId: secondProductId, quantity: 2 }],
+    });
+    expect(response.status).toBe(201);
+    expect(response.body).toMatchObject({
+      branchId, totalCost: "34.00",
+      items: [
+        { productId, quantity: 3, unitCost: "6.00", lineTotal: "18.00", before: before?.quantity, after: (before?.quantity ?? 0) + 3 },
+        { productId: secondProductId, quantity: 2, unitCost: "8.00", lineTotal: "16.00", before: 0, after: 2 },
+      ],
+    });
+    const movements = await prisma.stockMovement.findMany({
+      where: { referenceType: "stock-audit", referenceId: response.body.referenceId },
+    });
+    expect(movements).toHaveLength(2);
+    expect(movements.every(movement => movement.type === "PURCHASE_RECEIVED")).toBe(true);
+
+    const afterReceipt = await prisma.branchInventory.findUniqueOrThrow({
+      where: { branchId_productId: { branchId, productId } },
+    });
+    const invalid = await manager.post("/api/inventory/receive-stock").set(H).send({
+      branchId, items: [{ productId, quantity: 9 }, { productId: Number.MAX_SAFE_INTEGER, quantity: 1 }],
+    });
+    expect(invalid.status).toBe(400);
+    expect(await prisma.branchInventory.findUniqueOrThrow({
+      where: { branchId_productId: { branchId, productId } },
+    })).toMatchObject({ quantity: afterReceipt.quantity });
+
+    expect((await seller.post("/api/inventory/receive-stock").set(H).send({
+      branchId, items: [{ productId, quantity: 1 }],
+    })).status).toBe(403);
   });
 });

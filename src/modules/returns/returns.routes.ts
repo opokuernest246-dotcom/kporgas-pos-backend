@@ -39,7 +39,7 @@ const createSchema = z.object({
     .refine(v => new Set(v.map(i => i.saleItemId)).size === v.length, "Each item can appear only once."),
 });
 const approveSchema = z.object({
-  refundMethod: z.enum(["CASH", "MOBILE_MONEY", "CARD", "OTHER"]), reference: z.string().trim().max(80).optional(), notes: z.string().trim().max(255).optional(),
+  refundMethod: z.enum(["CASH", "OTHER"]), reference: z.string().trim().max(80).optional(), notes: z.string().trim().max(255).optional(),
   items: z.array(z.object({ returnItemId: z.number().int().positive(), condition: z.enum(["SELLABLE", "DAMAGED"]) })).optional(),
 });
 

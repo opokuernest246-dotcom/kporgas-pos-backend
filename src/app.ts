@@ -14,11 +14,10 @@ import { inventoryRouter } from "./modules/inventory/inventory.routes.js";
 import { purchasesRouter } from "./modules/purchases/purchases.routes.js";
 import { discountsRouter } from "./modules/discounts/discounts.routes.js";
 import { salesRouter } from "./modules/sales/sales.routes.js";
-import { paymentMethodsRouter, settingsRouter } from "./modules/settings/settings.routes.js";
-import { paymentsPublicRouter, paymentsRouter } from "./modules/payments/payments.routes.js";
-import { smsLogsRouter } from "./modules/sms/smslogs.routes.js";
+import { settingsRouter } from "./modules/settings/settings.routes.js";
 import { transfersRouter } from "./modules/transfers/transfers.routes.js";
 import { expensesRouter } from "./modules/expenses/expenses.routes.js";
+import { capitalTrackingRouter } from "./modules/capital-tracking/capital-tracking.routes.js";
 import { returnsRouter } from "./modules/returns/returns.routes.js";
 import { reportsRouter } from "./modules/reports/reports.routes.js";
 import { managerRouter } from "./modules/manager/manager.routes.js";
@@ -33,9 +32,6 @@ app.use(cookieParser());
 
 app.get("/api/health", (_req, res) => res.json({ ok: true }));
 
-// Public provider endpoints: no session, and no CSRF header (Hubtel cannot send one). Protected by an unguessable token and status verification.
-app.use("/api/payments", paymentsPublicRouter);
-
 app.use("/api", requireCustomHeader, attachSession);
 app.use("/api/auth", authRouter);
 app.use("/api/branches", branchesRouter);
@@ -49,13 +45,11 @@ app.use("/api/purchases", purchasesRouter);
 app.use("/api/sales", salesRouter);
 app.use("/api/discount-rules", discountsRouter);
 app.use("/api/settings", settingsRouter);
-app.use("/api/payments", paymentsRouter);
 app.use("/api/transfers", transfersRouter);
 app.use("/api/expenses", expensesRouter);
+app.use("/api/capital-tracking", capitalTrackingRouter);
 app.use("/api/returns", returnsRouter);
 app.use("/api/reports", reportsRouter);
-app.use("/api/sms-logs", smsLogsRouter);
-app.use("/api/payment-methods", paymentMethodsRouter);
 
 app.use("/api", (_req, res) => res.status(404).json({ error: { code: "NOT_FOUND", message: "Endpoint not found." } }));
 app.use(errorHandler);

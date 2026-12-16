@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { Router } from "express";
 import { prisma } from "../../config/db.js";
@@ -7,7 +8,7 @@ import { asyncHandler } from "../../utils/asyncHandler.js";
 import { audit } from "../../utils/audit.js";
 import { badRequest, conflict, notFound } from "../../utils/errors.js";
 import { pageMeta, pageQuery } from "../../utils/pagination.js";
-import { addStockSchema, adjustStockSchema, inventoryQuery, movementsQuery } from "./inventory.schemas.js";
+import { addStockSchema, adjustStockSchema, inventoryQuery, movementsQuery, receiveStockSchema } from "./inventory.schemas.js";
 import { applyStockChange, lockStock } from "./stock.service.js";
 import { inTransitTotals } from "../transfers/transit.js";
 
@@ -172,6 +173,55 @@ inventoryRouter.get("/movements", requireRole("MANAGER"), asyncHandler(async (re
     referenceType: m.referenceType, referenceId: m.referenceId, branchId: m.branchId, branchName: m.branch.name,
     productId: m.productId, productName: m.product.name, createdBy: m.createdBy?.name ?? null,
   })), ...pageMeta(page, pageSize, total) });
+}));
+
+inventoryRouter.post("/receive-stock", requireRole("MANAGER"), validateBody(receiveStockSchema), asyncHandler(async (req, res) => {
+  const body = req.body as ReturnType<typeof receiveStockSchema.parse>;
+  const userId = req.auth!.user.id;
+  const referenceId = randomUUID();
+  const receipt = await prisma.$transaction(async tx => {
+    const itemsToReceive = [...body.items].sort((a, b) => a.productId - b.productId);
+    const branch = await tx.branch.findUnique({ where: { id: body.branchId } });
+    if (!branch?.isActive) throw badRequest("Choose an active branch.");
+    const products = await tx.product.findMany({
+      where: { id: { in: itemsToReceive.map(item => item.productId) }, isActive: true },
+      select: { id: true, name: true, costPrice: true },
+    });
+    if (products.length !== itemsToReceive.length) throw badRequest("One or more products are missing or inactive.");
+
+    let totalCost = new Prisma.Decimal(0);
+    const items: {
+      productId: number; productName: string; quantity: number; unitCost: string; lineTotal: string; before: number; after: number;
+    }[] = [];
+    for (const item of itemsToReceive) {
+      const product = products.find(candidate => candidate.id === item.productId);
+      if (!product) throw badRequest("One or more products are missing or inactive.");
+      const lineTotal = product.costPrice.mul(item.quantity);
+      totalCost = totalCost.add(lineTotal);
+      const stock = await applyStockChange(tx, {
+        branchId: body.branchId, productId: item.productId, delta: item.quantity, type: "PURCHASE_RECEIVED",
+        userId, referenceType: "stock-audit", referenceId,
+      });
+      items.push({
+        productId: product.id, productName: product.name, quantity: item.quantity,
+        unitCost: product.costPrice.toFixed(2), lineTotal: lineTotal.toFixed(2),
+        before: stock.before, after: stock.after,
+      });
+    }
+    return { branchName: branch.name, items, totalCost: totalCost.toFixed(2) };
+  });
+
+  await audit({
+    userId, action: "STOCK_RECEIVED", entity: "branch", entityId: body.branchId,
+    metadata: {
+      referenceId, totalCost: receipt.totalCost,
+      items: receipt.items.map(({ productId, productName, quantity, unitCost, lineTotal, before, after }) => ({
+        productId, productName, quantity, unitCost, lineTotal, before, after,
+      })),
+    },
+    ip: req.ip,
+  });
+  res.status(201).json({ branchId: body.branchId, referenceId, ...receipt });
 }));
 
 // Add stock to ONE branch.

@@ -25,17 +25,9 @@ const phone = z.string().trim().max(20).nullable().optional().transform((v, ctx)
 // Unknown keys (e.g. a forged "total" or "unitPrice") are dropped: the server prices everything itself.
 export const previewSchema = z.object({ items, discountRuleId });
 
-const phoneRequired = z.string().trim().max(20).transform((v, ctx) => {
-  const n = normalizePhone(v);
-  if (!n) { ctx.addIssue({ code: "custom", message: "Enter a valid Ghana phone number." }); return z.NEVER; }
-  return n;
-});
-
 export const paymentInput = z.discriminatedUnion("method", [
   z.object({ method: z.literal("CASH"), amountTendered: money }),
   z.object({ method: z.literal("OTHER"), methodLabel: z.string().trim().min(1).max(60), reference: z.string().trim().max(80).optional() }),
-  z.object({ method: z.literal("MOBILE_MONEY"), phone: phoneRequired, channel: z.enum(["mtn-gh", "vodafone-gh", "tigo-gh"]), otpToken: z.string().max(100).optional() }),
-  z.object({ method: z.literal("CARD") }),
 ]);
 
 export const createSaleSchema = z.object({
@@ -46,9 +38,6 @@ export const createSaleSchema = z.object({
 });
 export type CreateSaleInput = z.infer<typeof createSaleSchema>;
 
-export const phoneOtpSendSchema = z.object({ phone: phoneRequired });
-export const phoneOtpVerifySchema = z.object({ phone: phoneRequired, code: z.string().regex(/^\d{6}$/, "Enter the 6-digit code.") });
-
 export const salesQuery = z.object({
   branchId: z.coerce.number().int().positive().optional(),
   sellerId: z.coerce.number().int().positive().optional(),
@@ -56,5 +45,3 @@ export const salesQuery = z.object({
   from: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
   to: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional(),
 });
-
-export const receiptSmsSchema = z.object({ phone: phone });
