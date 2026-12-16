@@ -13,7 +13,7 @@ let manager: ReturnType<typeof request.agent>;
 const MANAGER_GET = [
   "/api/manager/overview", "/api/users", "/api/inventory/summary", "/api/inventory/matrix", "/api/inventory/movements", "/api/purchases",
   "/api/expenses", "/api/expenses/export", "/api/capital-tracking", "/api/reports/company", "/api/reports/company/export", "/api/reports/dashboard",
-  "/api/reports/daily?branchId=1", "/api/reports/daily/closings", "/api/reports/daily-sales/weekly", "/api/reports/stock-audit", "/api/reports/stock-audit/export",
+  "/api/reports/daily?branchId=1", "/api/reports/daily/closings", "/api/reports/daily-sales/weekly", "/api/reports/daily-sales/period", "/api/reports/stock-audit", "/api/reports/stock-audit/export",
   "/api/transfers/summary", "/api/settings/tax",
 ];
 const MANAGER_POST = [

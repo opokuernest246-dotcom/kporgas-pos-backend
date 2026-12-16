@@ -8,7 +8,7 @@ import { asyncHandler } from "../../utils/asyncHandler.js";
 import { audit } from "../../utils/audit.js";
 import { badRequest, conflict, notFound } from "../../utils/errors.js";
 import { exportFormat, sendExport, type Section } from "./export.js";
-import { companyReport, dailyReport, dailySalesWeek, dayStart, todayStr, type Filters } from "./reports.service.js";
+import { companyReport, dailyReport, dailySalesPeriod, dailySalesWeek, dayStart, todayStr, type Filters } from "./reports.service.js";
 import { stockAudit, type StockAuditFilters } from "./stock-audit.service.js";
 
 export const reportsRouter = Router();
@@ -148,6 +148,14 @@ reportsRouter.get("/daily-sales/weekly", asyncHandler(async (req, res) => {
   const { weekOf } = z.object({ weekOf: validCalendarDay.default(todayStr()) }).parse(req.query);
   if (weekOf > todayStr()) throw badRequest("Choose today or an earlier date for the weekly report.");
   res.json(await dailySalesWeek(weekOf));
+}));
+
+reportsRouter.get("/daily-sales/period", asyncHandler(async (req, res) => {
+  const query = z.object({
+    period: z.enum(["week", "month", "year"]),
+    date: validCalendarDay.default(todayStr()),
+  }).parse(req.query);
+  res.json(await dailySalesPeriod(query.period, query.date));
 }));
 
 reportsRouter.get("/daily/export", asyncHandler(async (req, res) => {

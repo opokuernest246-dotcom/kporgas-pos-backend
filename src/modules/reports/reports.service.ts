@@ -180,6 +180,114 @@ export async function dailySalesWeek(date: string) {
   );
 }
 
+export type DailySalesPeriod = "week" | "month" | "year";
+
+type SalesPeriodColumn = { key: string; label: string };
+type SalesPeriodEntry = { branchId: number; closingDate: Date; salesAmount: Prisma.Decimal };
+
+function salesPeriodBounds(period: DailySalesPeriod, date: string) {
+  const start = dayStart(date);
+  if (period === "week") start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
+  else if (period === "month") start.setUTCDate(1);
+  else {
+    start.setUTCMonth(0);
+    start.setUTCDate(1);
+  }
+
+  const end = new Date(start);
+  if (period === "week") end.setUTCDate(end.getUTCDate() + 7);
+  else if (period === "month") end.setUTCMonth(end.getUTCMonth() + 1);
+  else end.setUTCFullYear(end.getUTCFullYear() + 1);
+  const endDate = new Date(end);
+  endDate.setUTCDate(endDate.getUTCDate() - 1);
+
+  const columns: SalesPeriodColumn[] = [];
+  if (period === "year") {
+    for (let month = 0; month < 12; month++) {
+      const monthDate = new Date(start);
+      monthDate.setUTCMonth(month);
+      columns.push({ key: monthDate.toISOString().slice(0, 7), label: monthDate.toLocaleString("en", { month: "short", timeZone: "UTC" }) });
+    }
+  } else {
+    for (let cursor = new Date(start); cursor < end; cursor.setUTCDate(cursor.getUTCDate() + 1)) {
+      const key = cursor.toISOString().slice(0, 10);
+      const label = period === "week"
+        ? `${cursor.toLocaleString("en", { weekday: "short", timeZone: "UTC" })} ${key.slice(8)}`
+        : key.slice(8);
+      columns.push({ key, label });
+    }
+  }
+  return { start, end, startDate: start.toISOString().slice(0, 10), endDate: endDate.toISOString().slice(0, 10), columns };
+}
+
+export function buildDailySalesPeriod(
+  branches: { id: number; name: string }[],
+  entries: SalesPeriodEntry[],
+  period: DailySalesPeriod,
+  date: string,
+) {
+  const bounds = salesPeriodBounds(period, date);
+  const branchValues = new Map<number, Map<number, Dec>>();
+  for (const entry of entries) {
+    const dateKey = entry.closingDate.toISOString().slice(0, 10);
+    const bucketKey = period === "year" ? dateKey.slice(0, 7) : dateKey;
+    const columnIndex = bounds.columns.findIndex(column => column.key === bucketKey);
+    if (columnIndex < 0) continue;
+    let values = branchValues.get(entry.branchId);
+    if (!values) {
+      values = new Map();
+      branchValues.set(entry.branchId, values);
+    }
+    values.set(columnIndex, (values.get(columnIndex) ?? new D(0)).add(entry.salesAmount));
+  }
+
+  const branchRows = branches.map(branch => {
+    const values = branchValues.get(branch.id);
+    const amounts = bounds.columns.map((_, index) => values?.get(index) ?? null);
+    return {
+      branchId: branch.id,
+      branchName: branch.name,
+      amounts: amounts.map(value => value?.toFixed(2) ?? null),
+      total: f2(amounts.reduce<Dec>((sum, value) => sum.add(value ?? 0), new D(0))),
+    };
+  });
+  const companyAmounts = bounds.columns.map((_, index) => {
+    const recorded = branchRows
+      .map(branch => branch.amounts[index])
+      .filter((amount): amount is string => amount !== null);
+    return recorded.length ? recorded.reduce((sum, amount) => sum.add(amount), new D(0)) : null;
+  });
+
+  return {
+    period,
+    startDate: bounds.startDate,
+    endDate: bounds.endDate,
+    columns: bounds.columns,
+    branches: branchRows,
+    company: {
+      amounts: companyAmounts.map(value => value?.toFixed(2) ?? null),
+      total: f2(companyAmounts.reduce<Dec>((sum, value) => sum.add(value ?? 0), new D(0))),
+    },
+  };
+}
+
+export async function dailySalesPeriod(period: DailySalesPeriod, date: string) {
+  const bounds = salesPeriodBounds(period, date);
+  const [branches, entries] = await Promise.all([
+    prisma.branch.findMany({ select: { id: true, name: true }, orderBy: { id: "asc" } }),
+    prisma.branchDailyClosing.findMany({
+      where: { closingDate: { gte: bounds.start, lt: bounds.end }, salesAmount: { not: null } },
+      select: { branchId: true, closingDate: true, salesAmount: true },
+    }),
+  ]);
+  return buildDailySalesPeriod(
+    branches,
+    entries.filter((entry): entry is typeof entry & { salesAmount: Prisma.Decimal } => entry.salesAmount !== null),
+    period,
+    date,
+  );
+}
+
 // ------------------------------------------------------------------ company report
 export interface Filters { from: string; to: string; branchId?: number; sellerId?: number; productId?: number; categoryId?: number; paymentMethod?: string }
 
