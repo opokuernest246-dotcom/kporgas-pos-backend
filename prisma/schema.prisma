@@ -612,6 +612,7 @@ model BranchDailyClosing {
   branchId    Int
   closingDate DateTime      @db.Date
   status      ClosingStatus @default(OPEN)
+  salesAmount Decimal?      @db.Decimal(12, 2)
   snapshot    Json?
   notes       String?       @db.VarChar(500)
   closedById  Int?
@@ -622,5 +623,6 @@ model BranchDailyClosing {
   branch Branch @relation(fields: [branchId], references: [id])
 
   @@unique([branchId, closingDate])
+  @@index([closingDate])
   @@map("branch_daily_closings")
 }

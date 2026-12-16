@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { Prisma } from "@prisma/client";
 import { z } from "zod";
 import { prisma } from "../../config/db.js";
 import { requireRole } from "../../middleware/auth.js";
@@ -7,7 +8,7 @@ import { asyncHandler } from "../../utils/asyncHandler.js";
 import { audit } from "../../utils/audit.js";
 import { badRequest, conflict, notFound } from "../../utils/errors.js";
 import { exportFormat, sendExport, type Section } from "./export.js";
-import { companyReport, dailyReport, dayStart, todayStr, type Filters } from "./reports.service.js";
+import { companyReport, dailyReport, dailySalesWeek, dayStart, todayStr, type Filters } from "./reports.service.js";
 import { stockAudit, type StockAuditFilters } from "./stock-audit.service.js";
 
 export const reportsRouter = Router();
@@ -104,11 +105,49 @@ reportsRouter.get("/company/export", asyncHandler(async (req, res) => {
 }));
 
 const dailyQuery = z.object({ branchId: z.coerce.number().int().positive(), date: day.optional() });
+const validCalendarDay = day.refine(value => {
+  const parsed = new Date(`${value}T00:00:00.000Z`);
+  return !Number.isNaN(parsed.valueOf()) && parsed.toISOString().slice(0, 10) === value;
+}, "Enter a valid calendar date.");
 
 reportsRouter.get("/daily", asyncHandler(async (req, res) => {
   const q = dailyQuery.parse(req.query);
   if (!(await prisma.branch.findUnique({ where: { id: q.branchId } }))) throw notFound("Branch");
   res.json(await dailyReport(q.branchId, q.date ?? todayStr()));
+}));
+
+reportsRouter.post("/daily/sales", validateBody(z.object({
+  branchId: z.number().int().positive(),
+  date: validCalendarDay,
+  amount: z.string().regex(/^\d{1,10}(?:\.\d{1,2})?$/, "Enter a non-negative amount with up to two decimal places."),
+})), asyncHandler(async (req, res) => {
+  const body = req.body as { branchId: number; date: string; amount: string };
+  if (body.date > todayStr()) throw badRequest("Sales can only be recorded for today or an earlier date.");
+  if (!(await prisma.branch.findUnique({ where: { id: body.branchId } }))) throw notFound("Branch");
+
+  const where = { branchId_closingDate: { branchId: body.branchId, closingDate: dayStart(body.date) } };
+  const previous = await prisma.branchDailyClosing.findUnique({ where });
+  const amount = new Prisma.Decimal(body.amount);
+  await prisma.branchDailyClosing.upsert({
+    where,
+    update: { salesAmount: amount },
+    create: { branchId: body.branchId, closingDate: dayStart(body.date), salesAmount: amount },
+  });
+  await audit({
+    userId: req.auth!.user.id,
+    action: "DAILY_SALES_RECORDED",
+    entity: "branch",
+    entityId: body.branchId,
+    metadata: { date: body.date, previousAmount: previous?.salesAmount?.toFixed(2) ?? null, salesAmount: amount.toFixed(2) },
+    ip: req.ip,
+  });
+  res.json({ date: body.date, branchId: body.branchId, salesAmount: amount.toFixed(2) });
+}));
+
+reportsRouter.get("/daily-sales/weekly", asyncHandler(async (req, res) => {
+  const { weekOf } = z.object({ weekOf: validCalendarDay.default(todayStr()) }).parse(req.query);
+  if (weekOf > todayStr()) throw badRequest("Choose today or an earlier date for the weekly report.");
+  res.json(await dailySalesWeek(weekOf));
 }));
 
 reportsRouter.get("/daily/export", asyncHandler(async (req, res) => {

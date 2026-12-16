@@ -102,7 +102,8 @@ export async function dailyReport(branchId: number, date: string) {
   const pm = (m: string) => f2(d(byMethod.find(x => x.method === m)?._sum.amount));
 
   return {
-    branch, date, closing: closing ? { status: closing.status, closedAt: closing.closedAt, notes: closing.notes } : null,
+    branch, date, manualSalesAmount: closing?.salesAmount?.toFixed(2) ?? null,
+    closing: closing ? { status: closing.status, closedAt: closing.closedAt, notes: closing.notes } : null,
     stock: { rows: stockRows, totals: { opening: sum("opening"), purchaseReceived: sum("purchaseReceived"), fromOtherBranches: sum("fromOtherBranches"), otherAdditions: sum("otherAdditions"),
       sellableReturns: sum("sellableReturns"), sold: sum("sold"), transferredOut: sum("transferredOut"), otherDeductions: sum("otherDeductions"), closing: sum("closing") }, matchesCurrentStock: matchesCurrent },
     sales: { transactions: agg._count, totalSales: f2(d(agg._sum.total)), cash: pm("CASH"), mobileMoney: pm("MOBILE_MONEY"), card: pm("CARD"), other: pm("OTHER"),
@@ -112,6 +113,71 @@ export async function dailyReport(branchId: number, date: string) {
       dispatched: transferRows.filter(t => t.dispatchedToday).length, received: transferRows.filter(t => t.receivedToday).length,
       outstanding: transferRows.filter(t => t.outstanding).length, stockInTransitUnits: inTransitUnits, discrepancies: transferRows.filter(t => t.items.some(i => i.writtenOff > 0)).length },
   };
+}
+
+export function buildDailySalesWeek(
+  branches: { id: number; name: string }[],
+  entries: { branchId: number; closingDate: Date; salesAmount: Prisma.Decimal }[],
+  weekStart: string,
+) {
+  const start = dayStart(weekStart);
+  const days = Array.from({ length: 7 }, (_, index) => {
+    const date = new Date(start);
+    date.setUTCDate(date.getUTCDate() + index);
+    return date.toISOString().slice(0, 10);
+  });
+  const amounts = new Map(entries.map(entry => [
+    `${entry.branchId}:${entry.closingDate.toISOString().slice(0, 10)}`,
+    entry.salesAmount,
+  ]));
+  const branchRows = branches.map(branch => {
+    const values = days.map(date => amounts.get(`${branch.id}:${date}`) ?? null);
+    return {
+      branchId: branch.id,
+      branchName: branch.name,
+      amounts: values.map(value => value?.toFixed(2) ?? null),
+      total: f2(values.reduce<Dec>((sum, value) => sum.add(value ?? 0), new D(0))),
+    };
+  });
+  const companyValues = days.map((date, index) => {
+    const recorded = branchRows
+      .map(branch => branch.amounts[index])
+      .filter((amount): amount is string => amount !== null);
+    return recorded.length ? recorded.reduce((sum, amount) => sum.add(amount), new D(0)) : null;
+  });
+  const weekEnd = new Date(start);
+  weekEnd.setUTCDate(weekEnd.getUTCDate() + 6);
+
+  return {
+    weekStart,
+    weekEnd: weekEnd.toISOString().slice(0, 10),
+    days,
+    branches: branchRows,
+    company: {
+      amounts: companyValues.map(value => value?.toFixed(2) ?? null),
+      total: f2(companyValues.reduce<Dec>((sum, value) => sum.add(value ?? 0), new D(0))),
+    },
+  };
+}
+
+export async function dailySalesWeek(date: string) {
+  const start = dayStart(date);
+  start.setUTCDate(start.getUTCDate() - ((start.getUTCDay() + 6) % 7));
+  const weekStart = start.toISOString().slice(0, 10);
+  const weekEnd = new Date(start);
+  weekEnd.setUTCDate(weekEnd.getUTCDate() + 6);
+  const [branches, entries] = await Promise.all([
+    prisma.branch.findMany({ select: { id: true, name: true }, orderBy: { id: "asc" } }),
+    prisma.branchDailyClosing.findMany({
+      where: { closingDate: { gte: start, lt: dayAfter(weekEnd.toISOString().slice(0, 10)) }, salesAmount: { not: null } },
+      select: { branchId: true, closingDate: true, salesAmount: true },
+    }),
+  ]);
+  return buildDailySalesWeek(
+    branches,
+    entries.filter((entry): entry is typeof entry & { salesAmount: Prisma.Decimal } => entry.salesAmount !== null),
+    weekStart,
+  );
 }
 
 // ------------------------------------------------------------------ company report

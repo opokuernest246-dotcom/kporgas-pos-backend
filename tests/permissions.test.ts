@@ -13,14 +13,14 @@ let manager: ReturnType<typeof request.agent>;
 const MANAGER_GET = [
   "/api/manager/overview", "/api/users", "/api/inventory/summary", "/api/inventory/matrix", "/api/inventory/movements", "/api/purchases",
   "/api/expenses", "/api/expenses/export", "/api/capital-tracking", "/api/reports/company", "/api/reports/company/export", "/api/reports/dashboard",
-  "/api/reports/daily?branchId=1", "/api/reports/daily/closings", "/api/reports/stock-audit", "/api/reports/stock-audit/export",
+  "/api/reports/daily?branchId=1", "/api/reports/daily/closings", "/api/reports/daily-sales/weekly", "/api/reports/stock-audit", "/api/reports/stock-audit/export",
   "/api/transfers/summary", "/api/settings/tax",
 ];
 const MANAGER_POST = [
   "/api/branches", "/api/users", "/api/categories", "/api/products", "/api/discount-rules", "/api/purchases", "/api/purchases/1/receive",
   "/api/inventory/add-stock", "/api/inventory/manual-sales", "/api/inventory/adjust", "/api/transfers", "/api/transfers/1/approve", "/api/transfers/1/reject", "/api/transfers/1/dispatch",
   "/api/transfers/1/discrepancy", "/api/expenses", "/api/expenses/1/void", "/api/capital-tracking", "/api/returns/1/approve", "/api/returns/1/reject",
-  "/api/reports/daily/close", "/api/reports/daily/reopen",
+  "/api/reports/daily/close", "/api/reports/daily/reopen", "/api/reports/daily/sales",
 ];
 const MANAGER_PUT = ["/api/settings/tax"];
 
