@@ -38,6 +38,7 @@ type StockAuditRow = {
   matchesLive: boolean | null;
   unitsInTransit: number;
   costPrice: string;
+  sellingPrice: string;
   valueAtCost: string;
 };
 
@@ -73,7 +74,7 @@ export async function stockAudit(filters: StockAuditFilters) {
     prisma.product.findMany({
       where: productWhere, orderBy: [{ name: "asc" }, { id: "asc" }],
       skip: (filters.page - 1) * filters.pageSize, take: filters.pageSize,
-      select: { id: true, name: true, categoryId: true, category: { select: { name: true } }, costPrice: true, isActive: true },
+      select: { id: true, name: true, categoryId: true, category: { select: { name: true } }, costPrice: true, sellingPrice: true, isActive: true },
     }),
   ]);
   const branches = filters.branchId ? allBranches.filter(branch => branch.id === filters.branchId) : allBranches;
@@ -118,7 +119,8 @@ export async function stockAudit(filters: StockAuditFilters) {
         categoryId: product.categoryId, categoryName: product.category.name, isActive: product.isActive,
         opening: 0, purchaseReceived: 0, fromOtherBranches: 0, otherAdditions: 0, sellableReturns: 0,
         sold: 0, transferredOut: 0, otherDeductions: 0, closing: 0, leftNow: 0, reservedQty: 0, damagedQty: 0,
-        matchesLive: null, unitsInTransit: 0, costPrice: product.costPrice.toFixed(2), valueAtCost: "0.00",
+        matchesLive: null, unitsInTransit: 0, costPrice: product.costPrice.toFixed(2),
+        sellingPrice: product.sellingPrice.toFixed(2), valueAtCost: "0.00",
       });
     }
   }

@@ -8,8 +8,9 @@ export const addStockSchema = z.object({
   quantity: z.number().int().min(1).max(1_000_000),
 });
 
-export const receiveStockSchema = z.object({
+export const manualStockSaleSchema = z.object({
   branchId: z.number().int().positive(),
+  requestId: z.string().uuid(),
   items: z.array(z.object({
     productId: z.number().int().positive(),
     quantity: z.number().int().min(1).max(1_000_000),

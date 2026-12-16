@@ -1,6 +1,6 @@
-import { randomUUID } from "node:crypto";
 import { Prisma } from "@prisma/client";
 import { Router } from "express";
+import { z } from "zod";
 import { prisma } from "../../config/db.js";
 import { requireAuth, requireRole } from "../../middleware/auth.js";
 import { validateBody } from "../../middleware/validate.js";
@@ -8,7 +8,7 @@ import { asyncHandler } from "../../utils/asyncHandler.js";
 import { audit } from "../../utils/audit.js";
 import { badRequest, conflict, notFound } from "../../utils/errors.js";
 import { pageMeta, pageQuery } from "../../utils/pagination.js";
-import { addStockSchema, adjustStockSchema, inventoryQuery, movementsQuery, receiveStockSchema } from "./inventory.schemas.js";
+import { addStockSchema, adjustStockSchema, inventoryQuery, manualStockSaleSchema, movementsQuery } from "./inventory.schemas.js";
 import { applyStockChange, lockStock } from "./stock.service.js";
 import { inTransitTotals } from "../transfers/transit.js";
 
@@ -175,53 +175,79 @@ inventoryRouter.get("/movements", requireRole("MANAGER"), asyncHandler(async (re
   })), ...pageMeta(page, pageSize, total) });
 }));
 
-inventoryRouter.post("/receive-stock", requireRole("MANAGER"), validateBody(receiveStockSchema), asyncHandler(async (req, res) => {
-  const body = req.body as ReturnType<typeof receiveStockSchema.parse>;
+inventoryRouter.post("/manual-sales", requireRole("MANAGER"), validateBody(manualStockSaleSchema), asyncHandler(async (req, res) => {
+  const body = req.body as ReturnType<typeof manualStockSaleSchema.parse>;
   const userId = req.auth!.user.id;
-  const referenceId = randomUUID();
-  const receipt = await prisma.$transaction(async tx => {
-    const itemsToReceive = [...body.items].sort((a, b) => a.productId - b.productId);
+  const requestFingerprint = JSON.stringify({
+    branchId: body.branchId,
+    items: [...body.items].sort((a, b) => a.productId - b.productId),
+  });
+  const result = await prisma.$transaction(async tx => {
+    await tx.$queryRaw(Prisma.sql`SELECT pg_advisory_xact_lock(hashtextextended(${body.requestId}, 0))`);
+    const previous = await tx.auditLog.findFirst({
+      where: { entity: "manual_stock_sale", entityId: body.requestId },
+      select: { metadata: true },
+    });
+    if (previous) {
+      const saved = z.object({
+        requestFingerprint: z.string(),
+        response: z.object({
+          branchId: z.number(),
+          branchName: z.string(),
+          requestId: z.string(),
+          items: z.array(z.object({
+            productId: z.number(), productName: z.string(), quantity: z.number(),
+            unitPrice: z.string(), totalAmount: z.string(), quantityLeft: z.number(),
+          })),
+          totalAmount: z.string(),
+        }),
+      }).safeParse(previous.metadata);
+      if (!saved.success) throw new Error("Stored manual stock sale record is invalid.");
+      if (saved.data.requestFingerprint !== requestFingerprint) {
+        throw conflict("This request ID has already been used for different quantities.");
+      }
+      return { replayed: true, response: saved.data.response };
+    }
+
+    const itemsToSell = [...body.items].sort((a, b) => a.productId - b.productId);
     const branch = await tx.branch.findUnique({ where: { id: body.branchId } });
     if (!branch?.isActive) throw badRequest("Choose an active branch.");
     const products = await tx.product.findMany({
-      where: { id: { in: itemsToReceive.map(item => item.productId) }, isActive: true },
-      select: { id: true, name: true, costPrice: true },
+      where: { id: { in: itemsToSell.map(item => item.productId) }, isActive: true },
+      select: { id: true, name: true, sellingPrice: true },
     });
-    if (products.length !== itemsToReceive.length) throw badRequest("One or more products are missing or inactive.");
+    if (products.length !== itemsToSell.length) throw badRequest("One or more products are missing or inactive.");
 
-    let totalCost = new Prisma.Decimal(0);
+    let totalAmount = new Prisma.Decimal(0);
     const items: {
-      productId: number; productName: string; quantity: number; unitCost: string; lineTotal: string; before: number; after: number;
+      productId: number; productName: string; quantity: number; unitPrice: string; totalAmount: string; quantityLeft: number;
     }[] = [];
-    for (const item of itemsToReceive) {
+    for (const item of itemsToSell) {
       const product = products.find(candidate => candidate.id === item.productId);
       if (!product) throw badRequest("One or more products are missing or inactive.");
-      const lineTotal = product.costPrice.mul(item.quantity);
-      totalCost = totalCost.add(lineTotal);
+      const lineTotal = product.sellingPrice.mul(item.quantity);
+      totalAmount = totalAmount.add(lineTotal);
       const stock = await applyStockChange(tx, {
-        branchId: body.branchId, productId: item.productId, delta: item.quantity, type: "PURCHASE_RECEIVED",
-        userId, referenceType: "stock-audit", referenceId,
+        branchId: body.branchId, productId: item.productId, delta: -item.quantity, type: "SALE",
+        userId, referenceType: "manual-stock-sale", referenceId: body.requestId,
       });
       items.push({
         productId: product.id, productName: product.name, quantity: item.quantity,
-        unitCost: product.costPrice.toFixed(2), lineTotal: lineTotal.toFixed(2),
-        before: stock.before, after: stock.after,
+        unitPrice: product.sellingPrice.toFixed(2), totalAmount: lineTotal.toFixed(2), quantityLeft: stock.after,
       });
     }
-    return { branchName: branch.name, items, totalCost: totalCost.toFixed(2) };
+    const response = {
+      branchId: body.branchId, branchName: branch.name, requestId: body.requestId,
+      items, totalAmount: totalAmount.toFixed(2),
+    };
+    await tx.auditLog.create({ data: {
+      userId, action: "MANUAL_STOCK_SALE_RECORDED", entity: "manual_stock_sale", entityId: body.requestId,
+      metadata: { requestFingerprint, response }, ip: req.ip,
+    } });
+    return { replayed: false, response };
   });
 
-  await audit({
-    userId, action: "STOCK_RECEIVED", entity: "branch", entityId: body.branchId,
-    metadata: {
-      referenceId, totalCost: receipt.totalCost,
-      items: receipt.items.map(({ productId, productName, quantity, unitCost, lineTotal, before, after }) => ({
-        productId, productName, quantity, unitCost, lineTotal, before, after,
-      })),
-    },
-    ip: req.ip,
-  });
-  res.status(201).json({ branchId: body.branchId, referenceId, ...receipt });
+  res.status(result.replayed ? 200 : 201).json(result.response);
 }));
 
 // Add stock to ONE branch.
