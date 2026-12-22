@@ -22,6 +22,7 @@ import { returnsRouter } from "./modules/returns/returns.routes.js";
 import { reportsRouter } from "./modules/reports/reports.routes.js";
 import { managerRouter } from "./modules/manager/manager.routes.js";
 import { auditRouter } from "./modules/audit/audit.routes.js";
+import { fishingEquipmentRouter } from "./modules/fishing-equipment/fishing-equipment.routes.js";
 
 export const app = express();
 app.set("trust proxy", 1);
@@ -50,6 +51,7 @@ app.use("/api/expenses", expensesRouter);
 app.use("/api/capital-tracking", capitalTrackingRouter);
 app.use("/api/returns", returnsRouter);
 app.use("/api/reports", reportsRouter);
+app.use("/api/fishing-equipment", fishingEquipmentRouter);
 
 app.use("/api", (_req, res) => res.status(404).json({ error: { code: "NOT_FOUND", message: "Endpoint not found." } }));
 app.use(errorHandler);

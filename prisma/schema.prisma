@@ -25,18 +25,18 @@ model Branch {
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
-  users          User[]
-  assignments    BranchAssignment[]
-  inventory      BranchInventory[]
-  stockMovements StockMovement[]
-  purchases      Purchase[]
-  sales          Sale[]
-  transfersOut   StockTransfer[]      @relation("TransferFrom")
-  transfersIn    StockTransfer[]      @relation("TransferTo")
-  expenses       Expense[]
+  users             User[]
+  assignments       BranchAssignment[]
+  inventory         BranchInventory[]
+  stockMovements    StockMovement[]
+  purchases         Purchase[]
+  sales             Sale[]
+  transfersOut      StockTransfer[]      @relation("TransferFrom")
+  transfersIn       StockTransfer[]      @relation("TransferTo")
+  expenses          Expense[]
   capitalOperations CapitalOperation[]
-  returns        SaleReturn[]
-  closings       BranchDailyClosing[]
+  returns           SaleReturn[]
+  closings          BranchDailyClosing[]
 
   @@map("branches")
 }
@@ -55,19 +55,58 @@ model User {
   createdAt    DateTime  @default(now())
   updatedAt    DateTime  @updatedAt
 
-  branch            Branch?            @relation(fields: [branchId], references: [id])
-  sessions          Session[]
-  assignments       BranchAssignment[]
-  auditLogs         AuditLog[]
-  movementsCreated  StockMovement[]    @relation("MovementCreator")
-  purchasesCreated  Purchase[]         @relation("PurchaseCreator")
-  purchasesReceived Purchase[]         @relation("PurchaseReceiver")
-  sales             Sale[]
-  capitalOperations CapitalOperation[]
+  branch                     Branch?                    @relation(fields: [branchId], references: [id])
+  sessions                   Session[]
+  assignments                BranchAssignment[]
+  auditLogs                  AuditLog[]
+  movementsCreated           StockMovement[]            @relation("MovementCreator")
+  purchasesCreated           Purchase[]                 @relation("PurchaseCreator")
+  purchasesReceived          Purchase[]                 @relation("PurchaseReceiver")
+  sales                      Sale[]
+  capitalOperations          CapitalOperation[]
+  fishingEquipmentProducts   FishingEquipmentProduct[]
+  fishingEquipmentActivities FishingEquipmentActivity[]
 
   @@index([role, isActive])
   @@index([branchId])
   @@map("users")
+}
+
+model FishingEquipmentProduct {
+  id          Int      @id @default(autoincrement())
+  name        String   @unique @db.VarChar(190)
+  unitPrice   Decimal  @db.Decimal(12, 2)
+  isActive    Boolean  @default(true)
+  createdById Int
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  createdBy  User                       @relation(fields: [createdById], references: [id])
+  activities FishingEquipmentActivity[]
+
+  @@index([isActive])
+  @@map("fishing_equipment_products")
+}
+
+model FishingEquipmentActivity {
+  id                Int      @id @default(autoincrement())
+  productId         Int
+  activityDate      DateTime @db.Date
+  quantitySold      Int?
+  unitPrice         Decimal  @db.Decimal(12, 2)
+  productAmount     Decimal? @db.Decimal(12, 2)
+  messagesReceived  Int      @default(0)
+  actualSalesAmount Decimal? @db.Decimal(12, 2)
+  recordedById      Int
+  createdAt         DateTime @default(now())
+  updatedAt         DateTime @updatedAt
+
+  product    FishingEquipmentProduct @relation(fields: [productId], references: [id])
+  recordedBy User                    @relation(fields: [recordedById], references: [id])
+
+  @@index([activityDate])
+  @@index([productId, activityDate])
+  @@map("fishing_equipment_activities")
 }
 
 // History of seller-to-branch assignments (the "branch_users" table).
@@ -256,8 +295,8 @@ model PurchaseItem {
   quantityReceived Int     @default(0)
   unitCost         Decimal @db.Decimal(12, 2)
 
-  purchase Purchase @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
-  product  Product  @relation(fields: [productId], references: [id])
+  purchase      Purchase            @relation(fields: [purchaseId], references: [id], onDelete: Cascade)
+  product       Product             @relation(fields: [productId], references: [id])
   distributions StockTransferItem[]
 
   @@unique([purchaseId, productId])
@@ -390,7 +429,7 @@ model Payment {
   paidAt         DateTime?
   createdAt      DateTime      @default(now())
 
-  methodLabel    String?       @db.VarChar(60)
+  methodLabel String? @db.VarChar(60)
 
   sale Sale @relation(fields: [saleId], references: [id], onDelete: Cascade)
 
@@ -456,19 +495,19 @@ model StockTransfer {
 }
 
 model StockTransferItem {
-  id            Int      @id @default(autoincrement())
-  transferId    Int
-  productId     Int
-  requestedQty  Int
-  approvedQty   Int      @default(0)
-  dispatchedQty Int      @default(0)
-  receivedQty   Int      @default(0)
-  writtenOffQty Int      @default(0)
-  unitCost      Decimal? @db.Decimal(12, 2) // cost at dispatch, for valuing stock in transit
+  id             Int      @id @default(autoincrement())
+  transferId     Int
+  productId      Int
+  requestedQty   Int
+  approvedQty    Int      @default(0)
+  dispatchedQty  Int      @default(0)
+  receivedQty    Int      @default(0)
+  writtenOffQty  Int      @default(0)
+  unitCost       Decimal? @db.Decimal(12, 2) // cost at dispatch, for valuing stock in transit
   purchaseItemId Int?
 
-  transfer StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
-  product  Product       @relation(fields: [productId], references: [id])
+  transfer     StockTransfer @relation(fields: [transferId], references: [id], onDelete: Cascade)
+  product      Product       @relation(fields: [productId], references: [id])
   purchaseItem PurchaseItem? @relation(fields: [purchaseItemId], references: [id], onDelete: SetNull)
 
   @@unique([transferId, productId])
@@ -509,20 +548,20 @@ model Expense {
 }
 
 model CapitalOperation {
-  id          Int      @id @default(autoincrement())
-  branchId    Int?
-  periodStart DateTime @db.Date
-  periodEnd   DateTime @db.Date
-  oldCapital  Decimal  @db.Decimal(12, 2)
-  cashIn      Decimal  @db.Decimal(12, 2)
-  newLoad     Decimal  @db.Decimal(12, 2)
-  expenses    Decimal  @db.Decimal(12, 2)
+  id           Int      @id @default(autoincrement())
+  branchId     Int?
+  periodStart  DateTime @db.Date
+  periodEnd    DateTime @db.Date
+  oldCapital   Decimal  @db.Decimal(12, 2)
+  cashIn       Decimal  @db.Decimal(12, 2)
+  newLoad      Decimal  @db.Decimal(12, 2)
+  expenses     Decimal  @db.Decimal(12, 2)
   recordedById Int
-  createdAt   DateTime @default(now())
-  updatedAt   DateTime @updatedAt
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
 
   branch     Branch? @relation(fields: [branchId], references: [id])
-  recordedBy User   @relation(fields: [recordedById], references: [id])
+  recordedBy User    @relation(fields: [recordedById], references: [id])
 
   @@index([branchId, periodStart, periodEnd])
   @@map("capital_operations")
