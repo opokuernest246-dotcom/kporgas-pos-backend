@@ -66,6 +66,8 @@ model User {
   capitalOperations          CapitalOperation[]
   fishingEquipmentProducts   FishingEquipmentProduct[]
   fishingEquipmentActivities FishingEquipmentActivity[]
+  fishingEquipmentRecords    FishingEquipmentRecord[]
+  fishingEquipmentCashIns    FishingEquipmentCashIn[]
 
   @@index([role, isActive])
   @@index([branchId])
@@ -81,8 +83,9 @@ model FishingEquipmentProduct {
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
 
-  createdBy  User                       @relation(fields: [createdById], references: [id])
-  activities FishingEquipmentActivity[]
+  createdBy   User                         @relation(fields: [createdById], references: [id])
+  activities  FishingEquipmentActivity[]
+  recordItems FishingEquipmentRecordItem[]
 
   @@index([isActive])
   @@map("fishing_equipment_products")
@@ -107,6 +110,51 @@ model FishingEquipmentActivity {
   @@index([activityDate])
   @@index([productId, activityDate])
   @@map("fishing_equipment_activities")
+}
+
+model FishingEquipmentRecord {
+  id           Int      @id @default(autoincrement())
+  recordDate   DateTime @db.Date
+  reference    String?  @db.VarChar(190)
+  totalAmount  Decimal  @db.Decimal(12, 2)
+  recordedById Int
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  recordedBy User                         @relation(fields: [recordedById], references: [id])
+  items      FishingEquipmentRecordItem[]
+
+  @@index([recordDate])
+  @@map("fishing_equipment_records")
+}
+
+model FishingEquipmentRecordItem {
+  id            Int     @id @default(autoincrement())
+  recordId      Int
+  productId     Int
+  quantity      Int
+  unitPrice     Decimal @db.Decimal(12, 2)
+  productAmount Decimal @db.Decimal(12, 2)
+
+  record  FishingEquipmentRecord  @relation(fields: [recordId], references: [id], onDelete: Cascade)
+  product FishingEquipmentProduct @relation(fields: [productId], references: [id])
+
+  @@unique([recordId, productId])
+  @@index([productId])
+  @@map("fishing_equipment_record_items")
+}
+
+model FishingEquipmentCashIn {
+  id           Int      @id @default(autoincrement())
+  cashDate     DateTime @db.Date
+  amount       Decimal  @db.Decimal(12, 2)
+  recordedById Int
+  createdAt    DateTime @default(now())
+
+  recordedBy User @relation(fields: [recordedById], references: [id])
+
+  @@index([cashDate])
+  @@map("fishing_equipment_cash_ins")
 }
 
 // History of seller-to-branch assignments (the "branch_users" table).

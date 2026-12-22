@@ -14,11 +14,13 @@ export const capitalTrackingRouter = Router();
 capitalTrackingRouter.use(requireRole("MANAGER"));
 
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD.");
+const today = () => new Date().toISOString().slice(0, 10);
+const notFuture = (value: string) => value <= today();
 const nonNegativeMoney = money.refine(v => Number(v) >= 0, "Amount cannot be negative.");
 const createSchema = z.object({
   branchId: z.number().int().positive().optional(),
-  periodStart: day,
-  periodEnd: day,
+  periodStart: day.refine(notFuture, "Future dates are not allowed."),
+  periodEnd: day.refine(notFuture, "Future dates are not allowed."),
   oldCapital: nonNegativeMoney,
   cashIn: nonNegativeMoney,
   newLoad: nonNegativeMoney,
@@ -32,9 +34,10 @@ const listQuery = pageQuery.extend({
   branchId: z.coerce.number().int().positive().optional(),
   from: day.optional(),
   to: day.optional(),
-}).refine(v => !v.from || !v.to || v.from <= v.to, {
-  path: ["to"],
-  message: "The end date must be on or after the start date.",
+}).superRefine((v, ctx) => {
+  if (v.from && !notFuture(v.from)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["from"], message: "Future dates are not allowed." });
+  if (v.to && !notFuture(v.to)) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["to"], message: "Future dates are not allowed." });
+  if (v.from && v.to && v.from > v.to) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["to"], message: "The end date must be on or after the start date." });
 });
 
 const present = (operation: {
