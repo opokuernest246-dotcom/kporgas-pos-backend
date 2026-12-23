@@ -306,40 +306,24 @@ fishingEquipmentRouter.patch("/activities/:activityId", validateBody(activityUpd
 fishingEquipmentRouter.get("/report", asyncHandler(async (req, res) => {
   const q = listQuery.parse(req.query);
   if (!q.from || !q.to) throw badRequest("Choose both a start date and an end date.");
-  const where: Prisma.FishingEquipmentActivityWhereInput = {
-    activityDate: { gte: new Date(`${q.from}T00:00:00.000Z`), lte: new Date(`${q.to}T00:00:00.000Z`) },
+  const where: Prisma.FishingEquipmentCashInWhereInput = {
+    cashDate: { gte: new Date(`${q.from}T00:00:00.000Z`), lte: new Date(`${q.to}T00:00:00.000Z`) },
   };
-  const [rows, valuation, recordRows, recordValuation] = await Promise.all([
-    prisma.fishingEquipmentActivity.findMany({ where, include: { product: { select: { id: true, name: true } } }, orderBy: [{ activityDate: "asc" }, { id: "asc" }] }),
-    prisma.fishingEquipmentActivity.aggregate({
+  const [cashIns, total] = await Promise.all([
+    prisma.fishingEquipmentCashIn.findMany({
       where,
-      _sum: { productAmount: true },
+      orderBy: [{ cashDate: "desc" }, { createdAt: "desc" }],
     }),
-    prisma.fishingEquipmentRecord.findMany({
-      where: { recordDate: { gte: new Date(`${q.from}T00:00:00.000Z`), lte: new Date(`${q.to}T00:00:00.000Z`) } },
-      include: recordInclude,
-      orderBy: [{ recordDate: "asc" }, { createdAt: "asc" }],
-    }),
-    prisma.fishingEquipmentRecordItem.aggregate({
-      where: { record: { recordDate: { gte: new Date(`${q.from}T00:00:00.000Z`), lte: new Date(`${q.to}T00:00:00.000Z`) } } },
-      _sum: { productAmount: true },
-    }),
+    prisma.fishingEquipmentCashIn.aggregate({ where, _sum: { amount: true } }),
   ]);
-  const breakdown = rows.map(a => ({
-    id: a.id, date: a.activityDate.toISOString().slice(0, 10), productId: a.productId, productName: a.product.name,
-    quantitySold: a.quantitySold, unitPrice: a.unitPrice.toFixed(2), productAmount: a.productAmount?.toFixed(2) ?? null,
-    messagesReceived: a.messagesReceived, actualSalesAmount: a.actualSalesAmount?.toFixed(2) ?? null,
-  }));
-  const quantitySold = rows.reduce((sum, r) => sum + (r.quantitySold ?? 0), 0);
-  const messagesReceived = rows.reduce((sum, r) => sum + r.messagesReceived, 0);
-  const actualSalesAmount = rows.reduce((sum, r) => sum.add(r.actualSalesAmount ?? new Prisma.Decimal(0)), new Prisma.Decimal(0));
-  const activityValuation = new Prisma.Decimal(String(valuation._sum.productAmount ?? 0));
-  const recordValuationTotal = new Prisma.Decimal(String(recordValuation._sum.productAmount ?? 0));
-  const savedRecordBreakdown = recordRows.map(record => presentRecord(record));
   res.json({
     period: { from: q.from, to: q.to },
-    totals: { quantitySold, actualSalesAmount: actualSalesAmount.toFixed(2), messagesReceived, recordCount: rows.length, savedRecordCount: recordRows.length, totalProductValue: activityValuation.add(recordValuationTotal).toFixed(2) },
-    breakdown,
-    savedRecords: savedRecordBreakdown,
+    totals: { amountReceived: new Prisma.Decimal(String(total._sum.amount ?? 0)).toFixed(2) },
+    cashIns: cashIns.map(row => ({
+      id: row.id,
+      cashDate: row.cashDate.toISOString().slice(0, 10),
+      amount: row.amount.toFixed(2),
+      createdAt: row.createdAt,
+    })),
   });
 }));
