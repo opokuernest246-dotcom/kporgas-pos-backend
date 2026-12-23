@@ -113,11 +113,11 @@ describe("purchases", () => {
   it("recording a purchase does not change stock", async () => {
     const before = await stock(bB);
     const r = await mgr.post("/api/purchases").set(H).send({
-      branchId: bB, invoiceRef: "INV-ZZI-1", purchaseDate: "2026-12-01", items: [{ productId, quantity: 10, unitCost: "10.00" }],
+      branchId: bB, invoiceRef: "INV-ZZI-1", purchaseDate: "2026-12-01", items: [{ productId, quantity: 10, unitCost: "15.00" }],
     });
     expect(r.status).toBe(201);
     expect(r.body.purchase.status).toBe("ORDERED");
-    expect(r.body.purchase.totalCost).toBe("95.00");
+    expect(r.body.purchase.totalCost).toBe("150.00");
     purchaseId = r.body.purchase.id; itemId = r.body.purchase.items[0].id;
     expect(await stock(bB)).toBe(before);
   });

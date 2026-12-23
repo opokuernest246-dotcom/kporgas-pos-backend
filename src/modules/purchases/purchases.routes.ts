@@ -152,7 +152,7 @@ purchasesRouter.put("/:purchaseId", validateBody(updatePurchaseSchema), asyncHan
     if (newLines.length) {
       const products = await tx.product.findMany({
         where: { id: { in: newLines.map(item => item.productId) }, isActive: true },
-        select: { id: true, costPrice: true },
+        select: { id: true, sellingPrice: true },
       });
       if (products.length !== newLines.length) throw badRequest("One or more products are missing or inactive.");
       for (const line of newLines) {
@@ -160,7 +160,7 @@ purchasesRouter.put("/:purchaseId", validateBody(updatePurchaseSchema), asyncHan
         await tx.purchaseItem.create({
           data: {
             purchaseId, productId: product.id, quantityOrdered: line.quantity,
-            quantityReceived: purchaseReceived ? line.quantity : 0, unitCost: product.costPrice,
+            quantityReceived: purchaseReceived ? line.quantity : 0, unitCost: product.sellingPrice,
           },
         });
         if (purchaseReceived) {
@@ -260,14 +260,14 @@ purchasesRouter.post("/", validateBody(createPurchaseSchema), asyncHandler(async
   const b = req.body as ReturnType<typeof createPurchaseSchema.parse>;
   const [requestedBranch, products] = await Promise.all([
     prisma.branch.findFirst({ where: { isActive: true }, orderBy: { id: "asc" } }),
-    prisma.product.findMany({ where: { id: { in: b.items.map(i => i.productId) }, isActive: true }, select: { id: true, costPrice: true } }),
+    prisma.product.findMany({ where: { id: { in: b.items.map(i => i.productId) }, isActive: true }, select: { id: true, sellingPrice: true } }),
   ]);
   if (requestedBranch && !requestedBranch.isActive) throw badRequest("Choose an active receiving branch.");
   if (products.length !== b.items.length) throw badRequest("One or more products are missing or inactive.");
   for (const item of b.items) {
     const product = products.find(p => p.id === item.productId);
-    if (!product || new Prisma.Decimal(item.unitCost).cmp(product.costPrice) !== 0) {
-      throw badRequest("Purchase prices must match the fixed registered cost price.");
+    if (!product || new Prisma.Decimal(item.unitCost).cmp(product.sellingPrice) !== 0) {
+      throw badRequest("Purchase prices must match the registered selling price.");
     }
   }
 
