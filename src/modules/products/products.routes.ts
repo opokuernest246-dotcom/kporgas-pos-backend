@@ -31,8 +31,11 @@ productsRouter.get("/", asyncHandler(async (req, res) => {
   const { page, pageSize } = pageQuery.parse(req.query);
   const q = listProductsQuery.parse(req.query);
   const status = isManager ? q.status : "active";
+  const searchTerms = q.search?.split(/\s+/).filter(Boolean) ?? [];
   const where: Prisma.ProductWhereInput = {
-    ...(q.search && { name: { contains: q.search, mode: "insensitive" } }),
+    ...(searchTerms.length > 0 && {
+      AND: searchTerms.map(term => ({ name: { contains: term, mode: "insensitive" } })),
+    }),
     ...(q.categoryId && { categoryId: q.categoryId }),
     ...(status !== "all" && { isActive: status === "active" }),
     ...(!isManager && { category: { isActive: true } }),

@@ -93,6 +93,21 @@ describe("categories, products and centralized pricing", () => {
     expect(await prisma.branchInventory.count({ where: { productId } })).toBe(0);
   });
 
+  it("finds products when search terms are entered in a different order", async () => {
+    const p = await mgr.post("/api/products").set(H).send({
+      name: "ZZT Short Extension",
+      categoryId,
+      costPrice: "8.00",
+      sellingPrice: 12.5,
+      minStockLevel: 5,
+    });
+    expect(p.status).toBe(201);
+
+    const r = await mgr.get("/api/products?status=all&search=extension%20short");
+    expect(r.status).toBe(200);
+    expect(r.body.products.map((product: { name: string }) => product.name)).toContain("ZZT Short Extension");
+  });
+
   it("rejects invalid money values", async () => {
     const r = await mgr.post("/api/products").set(H).send({ name: "ZZT Bad", categoryId, costPrice: "1.234", sellingPrice: "0" });
     expect(r.status).toBe(400);

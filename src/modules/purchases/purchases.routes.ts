@@ -151,10 +151,10 @@ purchasesRouter.put("/:purchaseId", validateBody(updatePurchaseSchema), asyncHan
     const newLines = body.items.filter(item => item.itemId === undefined);
     if (newLines.length) {
       const products = await tx.product.findMany({
-        where: { id: { in: newLines.map(item => item.productId) }, isActive: true },
+        where: { id: { in: newLines.map(item => item.productId) } },
         select: { id: true, sellingPrice: true },
       });
-      if (products.length !== newLines.length) throw badRequest("One or more products are missing or inactive.");
+      if (products.length !== newLines.length) throw badRequest("One or more products are missing.");
       for (const line of newLines) {
         const product = products.find(item => item.id === line.productId)!;
         await tx.purchaseItem.create({
@@ -260,10 +260,10 @@ purchasesRouter.post("/", validateBody(createPurchaseSchema), asyncHandler(async
   const b = req.body as ReturnType<typeof createPurchaseSchema.parse>;
   const [requestedBranch, products] = await Promise.all([
     prisma.branch.findFirst({ where: { isActive: true }, orderBy: { id: "asc" } }),
-    prisma.product.findMany({ where: { id: { in: b.items.map(i => i.productId) }, isActive: true }, select: { id: true, sellingPrice: true } }),
+    prisma.product.findMany({ where: { id: { in: b.items.map(i => i.productId) } }, select: { id: true, sellingPrice: true } }),
   ]);
   if (requestedBranch && !requestedBranch.isActive) throw badRequest("Choose an active receiving branch.");
-  if (products.length !== b.items.length) throw badRequest("One or more products are missing or inactive.");
+  if (products.length !== b.items.length) throw badRequest("One or more products are missing.");
   for (const item of b.items) {
     const product = products.find(p => p.id === item.productId);
     if (!product || new Prisma.Decimal(item.unitCost).cmp(product.sellingPrice) !== 0) {
