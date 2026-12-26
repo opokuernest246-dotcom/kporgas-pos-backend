@@ -105,6 +105,64 @@ describe("branch stock", () => {
     expect(a.units).toBe(22);
     expect(a.value).toBe("220.00");
   });
+
+  it("combines branch quantities into one company product row", async () => {
+    const r = await mgr.get("/api/inventory/company?search=ZZI%20Item");
+    expect(r.status).toBe(200);
+    expect(r.body.items).toHaveLength(1);
+    expect(r.body.items[0]).toMatchObject({
+      productId, quantity: 29, damagedQty: 0, stockValue: "290.00",
+    });
+    expect(r.body.items[0].branches).toEqual(expect.arrayContaining([
+      expect.objectContaining({ branchId: bA, quantity: 22 }),
+      expect.objectContaining({ branchId: bB, quantity: 7 }),
+    ]));
+    expect((await seller.get("/api/inventory/company")).status).toBe(403);
+  });
+
+  it("filters company stock by branch and dispatches stock from that branch", async () => {
+    const filtered = await mgr.get(`/api/inventory/company?branchId=${bB}&search=ZZI%20Item`);
+    expect(filtered.status).toBe(200);
+    expect(filtered.body.items[0]).toMatchObject({
+      productId, quantity: 29, branchQuantity: 7, branchReservedQty: 0,
+    });
+
+    const distributed = await mgr.post("/api/inventory/distribute").set(H).send({
+      fromBranchId: bB, toBranchId: bA, productId, quantity: 3,
+    });
+    expect(distributed.status).toBe(201);
+    expect(await stock(bB)).toBe(4);
+    expect(await stock(bA)).toBe(25);
+    expect(distributed.body.transfer.status).toBe("RECEIVED");
+    const savedTransfer = await mgr.get(`/api/transfers/${distributed.body.transfer.id}`);
+    expect(savedTransfer.body.transfer).toMatchObject({
+      status: "RECEIVED", receivedBy: "I Manager", items: [expect.objectContaining({ dispatchedQty: 3, receivedQty: 3 })],
+    });
+    expect(await prisma.stockMovement.findFirst({
+      where: { branchId: bA, productId, type: "TRANSFER_RECEIVED", referenceId: String(distributed.body.transfer.id) },
+    })).toMatchObject({ quantityChange: 3 });
+    const history = await mgr.get(`/api/inventory/distributions?productId=${productId}`);
+    expect(history.body.distributions).toContainEqual(expect.objectContaining({
+      transferId: distributed.body.transfer.id, fromBranchName: "TI Branch B", toBranchId: bA,
+      quantity: 3, receivedQty: 3, status: "RECEIVED",
+    }));
+    expect((await mgr.post("/api/inventory/distribute").set(H).send({
+      fromBranchId: bB, toBranchId: bA, productId, quantity: 5,
+    })).status).toBe(409);
+  });
+
+  it("moves damaged units out of sellable stock and keeps them in company totals", async () => {
+    const damaged = await mgr.post("/api/inventory/damaged").set(H).send({
+      branchId: bB, productId, quantity: 2,
+    });
+    expect(damaged.status).toBe(200);
+    expect(damaged.body).toMatchObject({ before: 4, after: 2 });
+    const company = await mgr.get(`/api/inventory/company?search=ZZI%20Item`);
+    expect(company.body.items[0]).toMatchObject({ quantity: 27, damagedQty: 2, stockValue: "270.00" });
+    expect((await mgr.post("/api/inventory/damaged").set(H).send({
+      branchId: bB, productId, quantity: 6,
+    })).status).toBe(409);
+  });
 });
 
 describe("purchases", () => {
@@ -150,12 +208,19 @@ describe("purchases", () => {
     expect(arrivals.body.arrivals).toContainEqual(expect.objectContaining({
       purchaseId, purchaseItemId: itemId, quantityReceived: 10, allocatedQty: 0, remainingQty: 10,
     }));
+    expect((await mgr.get(`/api/inventory/distributions?productId=${productId}`)).body.distributions).toHaveLength(0);
 
     const distributed = await mgr.post(`/api/purchases/${purchaseId}/distribute`).set(H).send({
       purchaseItemId: itemId, toBranchId: bA, quantity: 3,
     });
     expect(distributed.status).toBe(201);
     expect(distributed.body.transfer).toHaveProperty("id");
+    const history = await mgr.get(`/api/inventory/distributions?productId=${productId}`);
+    expect(history.status).toBe(200);
+    expect(history.body.distributions).toContainEqual(expect.objectContaining({
+      transferId: distributed.body.transfer.id, fromBranchName: "TI Branch B", toBranchId: bA,
+      toBranchName: "TI Branch A", productId, quantity: 3, receivedQty: 0,
+    }));
 
     const overLimit = await mgr.post(`/api/purchases/${purchaseId}/distribute`).set(H).send({
       purchaseItemId: itemId, toBranchId: bA, quantity: 8,

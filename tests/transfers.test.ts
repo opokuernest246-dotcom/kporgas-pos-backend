@@ -54,6 +54,7 @@ describe("transfer workflow and stock rules", () => {
     expect((await create(10, b1, b1)).status).toBe(400);
     expect((await create(500)).status).toBe(409);
     expect((await s1.post("/api/transfers").set(H).send({ fromBranchId: b1, toBranchId: b2, reason: "x y z", items: [{ productId: P, quantity: 1 }] })).status).toBe(403);
+    expect((await s1.get("/api/transfers")).status).toBe(403);
     const r = await create(30);
     expect(r.status).toBe(201);
     id = r.body.transfer.id; itemId = r.body.transfer.items[0].id;
@@ -77,19 +78,18 @@ describe("transfer workflow and stock rules", () => {
   });
 
   it("partial receipt adds only what arrived and keeps the rest in transit", async () => {
-    expect((await act(id, "receive", { items: [{ itemId, quantity: 5 }] }, s1)).status).toBe(404); // sending branch seller cannot receive
-    expect((await act(id, "receive", { items: [{ itemId, quantity: 5 }] }, s3)).status).toBe(404);
-    const r = await act(id, "receive", { items: [{ itemId, quantity: 25 }], notes: "5 boxes missing" }, s2);
+    expect((await act(id, "receive", { items: [{ itemId, quantity: 5 }] }, s2)).status).toBe(403);
+    const r = await act(id, "receive", { items: [{ itemId, quantity: 25 }], notes: "5 boxes missing" });
     expect(r.status).toBe(200);
     expect(r.body.transfer).toMatchObject({ status: "PARTIALLY_RECEIVED" });
     expect(r.body.transfer.items[0]).toMatchObject({ receivedQty: 25, outstandingQty: 5 });
     expect((await inv(b2))!.quantity).toBe(25);
-    expect((await act(id, "receive", { items: [{ itemId, quantity: 6 }] }, s2)).status).toBe(409); // more than outstanding
+    expect((await act(id, "receive", { items: [{ itemId, quantity: 6 }] })).status).toBe(409); // more than outstanding
     expect((await mgr.get("/api/transfers/summary")).body.stockInTransitUnits).toBeGreaterThanOrEqual(5);
   });
 
   it("two simultaneous receipts cannot over-receive", async () => {
-    const [a, b] = await Promise.all([act(id, "receive", { items: [{ itemId, quantity: 5 }] }, s2), act(id, "receive", { items: [{ itemId, quantity: 5 }] })]);
+    const [a, b] = await Promise.all([act(id, "receive", { items: [{ itemId, quantity: 5 }] }), act(id, "receive", { items: [{ itemId, quantity: 5 }] })]);
     expect([a.status, b.status].sort()).toEqual([200, 409]);
     expect((await inv(b2))!.quantity).toBe(30);
     expect((await prisma.stockTransfer.findUniqueOrThrow({ where: { id } })).status).toBe("RECEIVED");
@@ -98,7 +98,7 @@ describe("transfer workflow and stock rules", () => {
   it("a discrepancy writes off the missing units, needs notes, and adds no stock", async () => {
     const t = await create(10); const tid = t.body.transfer.id, iid = t.body.transfer.items[0].id;
     await act(tid, "approve"); await act(tid, "dispatch");
-    await act(tid, "receive", { items: [{ itemId: iid, quantity: 7 }] }, s2);
+    await act(tid, "receive", { items: [{ itemId: iid, quantity: 7 }] });
     const before = (await inv(b2))!.quantity;
     expect((await act(tid, "discrepancy", { items: [{ itemId: iid, quantity: 3 }] })).status).toBe(400);
     const d = await act(tid, "discrepancy", { items: [{ itemId: iid, quantity: 3 }], notes: "Lost on the road" });
@@ -120,10 +120,9 @@ describe("transfer workflow and stock rules", () => {
     expect((await act(r.body.transfer.id, "dispatch")).status).toBe(409);
   });
 
-  it("Sellers see only transfers coming to their own branch", async () => {
-    expect((await s2.get("/api/transfers")).body.transfers.every((t: { toBranch: { id: number } }) => t.toBranch.id === b2)).toBe(true);
-    expect((await s1.get("/api/transfers")).body.transfers).toEqual([]);
-    expect((await s3.get(`/api/transfers/${id}`)).status).toBe(404);
-    expect((await s2.get(`/api/transfers/${id}`)).status).toBe(200);
+  it("Sellers cannot view or confirm stock transfers", async () => {
+    expect((await s2.get("/api/transfers")).status).toBe(403);
+    expect((await s2.get(`/api/transfers/${id}`)).status).toBe(403);
+    expect((await act(id, "receive", { items: [{ itemId, quantity: 1 }] }, s2)).status).toBe(403);
   });
 });

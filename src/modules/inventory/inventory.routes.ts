@@ -8,8 +8,8 @@ import { asyncHandler } from "../../utils/asyncHandler.js";
 import { audit } from "../../utils/audit.js";
 import { badRequest, conflict, notFound } from "../../utils/errors.js";
 import { pageMeta, pageQuery } from "../../utils/pagination.js";
-import { addStockSchema, adjustStockSchema, inventoryQuery, manualStockSaleSchema, movementsQuery } from "./inventory.schemas.js";
-import { applyStockChange, lockStock } from "./stock.service.js";
+import { addStockSchema, adjustStockSchema, damageStockSchema, distributionQuery, distributeStockSchema, inventoryQuery, manualStockSaleSchema, movementsQuery } from "./inventory.schemas.js";
+import { applyStockChange, dispatchReservedStock, lockStock, reserveStock } from "./stock.service.js";
 import { inTransitTotals } from "../transfers/transit.js";
 
 export const inventoryRouter = Router();
@@ -90,6 +90,84 @@ inventoryRouter.get("/", asyncHandler(async (req, res) => {
     });
   }
   res.json({ items, ...pageMeta(page, pageSize, num(count?.n)) });
+}));
+
+inventoryRouter.get("/company", requireRole("MANAGER"), asyncHandler(async (req, res) => {
+  const { page, pageSize } = pageQuery.parse(req.query);
+  const q = inventoryQuery.parse(req.query);
+  const quantityForLevel = q.branchId
+    ? Prisma.sql`SUM(CASE WHEN bi."branchId" = ${q.branchId} THEN bi.quantity ELSE 0 END)`
+    : Prisma.sql`SUM(bi.quantity)`;
+  const filters = [
+    ...(q.search ? [Prisma.sql`p.name ILIKE ${"%" + q.search + "%"}`] : []),
+    ...(q.categoryId ? [Prisma.sql`p."categoryId" = ${q.categoryId}`] : []),
+  ];
+  const where = filters.length ? Prisma.sql`WHERE ${Prisma.join(filters, " AND ")}` : Prisma.empty;
+  const having = q.status === "out"
+    ? Prisma.sql`HAVING ${quantityForLevel} = 0`
+    : q.status === "low"
+      ? Prisma.sql`HAVING ${quantityForLevel} > 0 AND ${quantityForLevel} <= p."minStockLevel"`
+      : Prisma.empty;
+  const from = Prisma.sql`
+    FROM products p
+    JOIN branch_inventory bi ON bi."productId" = p.id
+    JOIN categories c ON c.id = p."categoryId"`;
+  const [[count], rows] = await Promise.all([
+    prisma.$queryRaw<{ n: bigint }[]>(Prisma.sql`
+      SELECT COUNT(*) AS n FROM (
+        SELECT p.id ${from} ${where} GROUP BY p.id, p."minStockLevel" ${having}
+      ) company_products`),
+    prisma.$queryRaw<{
+      productId: number; productName: string; categoryName: string; quantity: number | bigint;
+      damagedQty: number | bigint; minStockLevel: number; sellingPrice: Prisma.Decimal; stockValue: Prisma.Decimal; isActive: boolean;
+    }[]>(Prisma.sql`
+      SELECT p.id AS "productId", p.name AS "productName", c.name AS "categoryName",
+             SUM(bi.quantity) AS quantity, SUM(bi."damagedQty") AS "damagedQty",
+             p."minStockLevel", p."sellingPrice",
+             SUM(bi.quantity * p."costPrice") AS "stockValue", p."isActive"
+      ${from} ${where}
+      GROUP BY p.id, p.name, c.name, p."minStockLevel", p."sellingPrice", p."isActive", p."costPrice"
+      ${having}
+      ORDER BY p.name ASC
+      LIMIT ${pageSize} OFFSET ${(page - 1) * pageSize}`),
+  ]);
+  const productIds = rows.map(row => row.productId);
+  const branchStocks = productIds.length ? await prisma.branchInventory.findMany({
+    where: { productId: { in: productIds } },
+    select: { id: true, productId: true, branchId: true, quantity: true, reservedQty: true, damagedQty: true,
+      branch: { select: { name: true } } },
+    orderBy: [{ productId: "asc" }, { branchId: "asc" }],
+  }) : [];
+  const branchesByProduct = new Map<number, typeof branchStocks>();
+  for (const stock of branchStocks) {
+    const items = branchesByProduct.get(stock.productId) ?? [];
+    items.push(stock);
+    branchesByProduct.set(stock.productId, items);
+  }
+  res.json({
+    items: rows.map(row => ({
+      ...row,
+      quantity: num(row.quantity),
+      damagedQty: num(row.damagedQty),
+      branchQuantity: num(branchesByProduct.get(row.productId)?.find(stock => stock.branchId === q.branchId)?.quantity),
+      branchReservedQty: num(branchesByProduct.get(row.productId)?.find(stock => stock.branchId === q.branchId)?.reservedQty),
+      branchDamagedQty: num(branchesByProduct.get(row.productId)?.find(stock => stock.branchId === q.branchId)?.damagedQty),
+      state: state({
+        quantity: q.branchId
+          ? num(branchesByProduct.get(row.productId)?.find(stock => stock.branchId === q.branchId)?.quantity)
+          : num(row.quantity),
+        minStockLevel: row.minStockLevel,
+      }),
+      sellingPrice: money2(row.sellingPrice),
+      stockValue: money2(row.stockValue),
+      isActive: !!row.isActive,
+      branches: (branchesByProduct.get(row.productId) ?? []).map(stock => ({
+        id: stock.id, branchId: stock.branchId, branchName: stock.branch.name, quantity: stock.quantity,
+        reservedQty: stock.reservedQty, damagedQty: stock.damagedQty,
+      })),
+    })),
+    ...pageMeta(page, pageSize, num(count?.n)),
+  });
 }));
 
 // Company and per-branch totals. Valuation = sellable units x current cost price (damaged units excluded).
@@ -173,6 +251,47 @@ inventoryRouter.get("/movements", requireRole("MANAGER"), asyncHandler(async (re
     referenceType: m.referenceType, referenceId: m.referenceId, branchId: m.branchId, branchName: m.branch.name,
     productId: m.productId, productName: m.product.name, createdBy: m.createdBy?.name ?? null,
   })), ...pageMeta(page, pageSize, total) });
+}));
+
+inventoryRouter.get("/distributions", requireRole("MANAGER"), asyncHandler(async (req, res) => {
+  const { page, pageSize } = pageQuery.parse(req.query);
+  const q = distributionQuery.parse(req.query);
+  const where: Prisma.StockTransferItemWhereInput = {
+    dispatchedQty: { gt: 0 },
+    ...(q.productId && { productId: q.productId }),
+    transfer: {
+      ...(q.branchId && { toBranchId: q.branchId }),
+      ...((q.from || q.to) ? { dispatchedAt: {
+        ...(q.from && { gte: new Date(`${q.from}T00:00:00.000Z`) }),
+        ...(q.to && { lt: new Date(new Date(`${q.to}T00:00:00.000Z`).getTime() + 86_400_000) }),
+      } } : {}),
+    },
+  };
+  const [total, rows] = await Promise.all([
+    prisma.stockTransferItem.count({ where }),
+    prisma.stockTransferItem.findMany({
+      where, orderBy: [{ transfer: { dispatchedAt: "desc" } }, { id: "desc" }],
+      skip: (page - 1) * pageSize, take: pageSize,
+      include: {
+        product: { select: { name: true } },
+        transfer: {
+          select: {
+            id: true, reference: true, status: true, dispatchedAt: true,
+            fromBranch: { select: { name: true } }, toBranch: { select: { id: true, name: true } },
+          },
+        },
+      },
+    }),
+  ]);
+  res.json({
+    distributions: rows.map(row => ({
+      id: row.id, transferId: row.transfer.id, reference: row.transfer.reference, status: row.transfer.status,
+      dispatchedAt: row.transfer.dispatchedAt, productId: row.productId, productName: row.product.name,
+      fromBranchName: row.transfer.fromBranch.name, toBranchId: row.transfer.toBranch.id,
+      toBranchName: row.transfer.toBranch.name, quantity: row.dispatchedQty, receivedQty: row.receivedQty,
+    })),
+    ...pageMeta(page, pageSize, total),
+  });
 }));
 
 inventoryRouter.post("/manual-sales", requireRole("MANAGER"), validateBody(manualStockSaleSchema), asyncHandler(async (req, res) => {
@@ -284,4 +403,67 @@ inventoryRouter.post("/adjust", requireRole("MANAGER"), validateBody(adjustStock
   await audit({ userId: req.auth!.user.id, action: "STOCK_ADJUSTED", entity: "product", entityId: b.productId,
     metadata: { branchId: b.branchId, before: result.before, after: result.after }, ip: req.ip });
   res.json({ before: result.before, after: result.after });
+}));
+
+inventoryRouter.post("/damaged", requireRole("MANAGER"), validateBody(damageStockSchema), asyncHandler(async (req, res) => {
+  const b = req.body as ReturnType<typeof damageStockSchema.parse>;
+  const result = await prisma.$transaction(async tx => {
+    const row = await lockStock(tx, b.branchId, b.productId);
+    if (!row) throw conflict("This branch has no stock record for that product. Add stock first.");
+    const stock = await applyStockChange(tx, {
+      branchId: b.branchId, productId: b.productId, delta: -b.quantity, type: "ADJUSTMENT",
+      referenceType: "damage", userId: req.auth!.user.id,
+    });
+    await tx.branchInventory.update({ where: { id: row.id }, data: { damagedQty: { increment: b.quantity } } });
+    return stock;
+  });
+  await audit({ userId: req.auth!.user.id, action: "STOCK_MARKED_DAMAGED", entity: "product", entityId: b.productId,
+    metadata: { branchId: b.branchId, quantity: b.quantity, before: result.before, after: result.after }, ip: req.ip });
+  res.json({ before: result.before, after: result.after });
+}));
+
+inventoryRouter.post("/distribute", requireRole("MANAGER"), validateBody(distributeStockSchema), asyncHandler(async (req, res) => {
+  const body = req.body as ReturnType<typeof distributeStockSchema.parse>;
+  const userId = req.auth!.user.id;
+  const transfer = await prisma.$transaction(async tx => {
+    const [fromBranch, toBranch, product] = await Promise.all([
+      tx.branch.findUnique({ where: { id: body.fromBranchId } }),
+      tx.branch.findUnique({ where: { id: body.toBranchId } }),
+      tx.product.findUnique({ where: { id: body.productId } }),
+    ]);
+    if (!fromBranch?.isActive) throw badRequest("Choose an active sending branch.");
+    if (!toBranch?.isActive) throw badRequest("Choose an active destination branch.");
+    if (!product?.isActive) throw badRequest("Choose an active product.");
+
+    const stock = await lockStock(tx, body.fromBranchId, body.productId);
+    if (!stock) throw conflict("The sending branch has no stock record for this product.");
+    const available = stock.quantity - stock.reservedQty;
+    if (body.quantity > available) throw conflict(`Only ${Math.max(0, available)} unreserved unit(s) are available to distribute.`);
+
+    const now = new Date();
+    const created = await tx.stockTransfer.create({ data: {
+      fromBranchId: body.fromBranchId, toBranchId: body.toBranchId, status: "RECEIVED",
+      requestedById: userId, approvedById: userId, approvedAt: now, dispatchedById: userId, dispatchedAt: now,
+      receivedById: userId, receivedAt: now,
+      items: { create: {
+        productId: body.productId, requestedQty: body.quantity, approvedQty: body.quantity,
+        dispatchedQty: body.quantity, receivedQty: body.quantity, unitCost: product.costPrice,
+      } },
+    } });
+    await reserveStock(tx, { branchId: body.fromBranchId, productId: body.productId, quantity: body.quantity });
+    await dispatchReservedStock(tx, {
+      branchId: body.fromBranchId, productId: body.productId, quantity: body.quantity, transferId: created.id, userId,
+    });
+    await applyStockChange(tx, {
+      branchId: body.toBranchId, productId: body.productId, delta: body.quantity, type: "TRANSFER_RECEIVED",
+      userId, referenceType: "transfer", referenceId: created.id,
+    });
+    return tx.stockTransfer.update({
+      where: { id: created.id }, data: { reference: `TR-${String(created.id).padStart(6, "0")}` },
+      select: { id: true, reference: true },
+    });
+  });
+  await audit({ userId, action: "STOCK_DISTRIBUTED", entity: "transfer", entityId: transfer.id,
+    metadata: { productId: body.productId, fromBranchId: body.fromBranchId, toBranchId: body.toBranchId, quantity: body.quantity }, ip: req.ip });
+  res.status(201).json({ transfer, message: "Stock distributed and added to the destination branch." });
 }));

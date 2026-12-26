@@ -13,6 +13,7 @@ import { inTransitTotals } from "./transit.js";
 
 export const transfersRouter = Router();
 transfersRouter.use(requireAuth);
+transfersRouter.use(requireRole("MANAGER"));
 
 const OPEN: TransferStatus[] = ["PENDING_APPROVAL", "APPROVED", "IN_TRANSIT", "PARTIALLY_RECEIVED"];
 const include = {
@@ -71,7 +72,7 @@ const listQuery = z.object({
   open: z.enum(["true", "false"]).optional(),
 });
 
-// Manager: every transfer. Seller: only transfers coming TO their own branch (so they can confirm what arrived).
+// Transfers are manager-only; managers control dispatch and receipt for every branch.
 transfersRouter.get("/", asyncHandler(async (req, res) => {
   const user = req.auth!.user;
   const { page, pageSize } = pageQuery.parse(req.query);
@@ -205,7 +206,7 @@ transfersRouter.post("/:transferId/receive", validateBody(receiveSchema), asyncH
   const id = Number(req.params.transferId);
   const body = req.body as z.infer<typeof receiveSchema>;
   const head = await prisma.stockTransfer.findUnique({ where: { id } });
-  if (!head || (user.role !== "MANAGER" && head.toBranchId !== user.branchId)) throw notFound("Transfer");
+  if (!head) throw notFound("Transfer");
 
   const t = await prisma.$transaction(async tx => {
     const st = await lockTransfer(tx, id);
