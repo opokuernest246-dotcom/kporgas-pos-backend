@@ -315,7 +315,7 @@ model StockMovement {
 model Purchase {
   id           Int            @id @default(autoincrement())
   branchId     Int // receiving branch
-  invoiceRef   String?        @db.VarChar(80)
+  invoiceRef   String?        @db.VarChar(255)
   purchaseDate DateTime       @db.Date
   status       PurchaseStatus @default(ORDERED)
   notes        String?        @db.VarChar(500)

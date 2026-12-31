@@ -1,0 +1,2 @@
+ALTER TABLE "purchases"
+ALTER COLUMN "invoiceRef" TYPE VARCHAR(255);

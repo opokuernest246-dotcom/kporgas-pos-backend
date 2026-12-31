@@ -168,38 +168,26 @@ describe("branch stock", () => {
 describe("purchases", () => {
   let purchaseId = 0, itemId = 0;
 
-  it("recording a purchase does not change stock", async () => {
+  it("records a purchase as received and adds stock in the same operation", async () => {
     const before = await stock(bB);
     const r = await mgr.post("/api/purchases").set(H).send({
       branchId: bB, invoiceRef: "INV-ZZI-1", purchaseDate: "2026-12-01", items: [{ productId, quantity: 10, unitCost: "15.00" }],
     });
     expect(r.status).toBe(201);
-    expect(r.body.purchase.status).toBe("ORDERED");
+    expect(r.body.purchase.status).toBe("RECEIVED");
     expect(r.body.purchase.totalCost).toBe("150.00");
     purchaseId = r.body.purchase.id; itemId = r.body.purchase.items[0].id;
-    expect(await stock(bB)).toBe(before);
+    expect(r.body.purchase.items[0].quantityReceived).toBe(10);
+    expect(await stock(bB)).toBe(before! + 10);
   });
 
-  it("partial receipt adds only what arrived", async () => {
+  it("does not allow received stock to be added a second time", async () => {
     const before = (await stock(bB))!;
-    const r = await mgr.post(`/api/purchases/${purchaseId}/receive`).set(H).send({ items: [{ itemId, quantity: 4 }] });
-    expect(r.status).toBe(200);
-    expect(r.body.purchase.status).toBe("PARTIALLY_RECEIVED");
-    expect(await stock(bB)).toBe(before + 4);
-    expect((await mgr.post(`/api/purchases/${purchaseId}/receive`).set(H).send({ items: [{ itemId, quantity: 7 }] })).status).toBe(409); // only 6 left
+    expect((await mgr.post(`/api/purchases/${purchaseId}/receive`).set(H).send({ items: [{ itemId, quantity: 1 }] })).status).toBe(409);
+    expect(await stock(bB)).toBe(before);
     expect((await mgr.post(`/api/purchases/${purchaseId}/cancel`).set(H)).status).toBe(409);
     const m = await prisma.stockMovement.findFirst({ where: { branchId: bB, productId, type: "PURCHASE_RECEIVED" } });
-    expect(m).toMatchObject({ quantityChange: 4, referenceType: "purchase", referenceId: String(purchaseId) });
-  });
-
-  it("two simultaneous receipts cannot over-receive", async () => {
-    const before = (await stock(bB))!;
-    const send = () => mgr.post(`/api/purchases/${purchaseId}/receive`).set(H).send({ items: [{ itemId, quantity: 6 }] });
-    const [a, b] = await Promise.all([send(), send()]);
-    expect([a.status, b.status].sort()).toEqual([200, 409]);
-    expect(await stock(bB)).toBe(before + 6);
-    const final = await mgr.get(`/api/purchases/${purchaseId}`);
-    expect(final.body.purchase.status).toBe("RECEIVED");
+    expect(m).toMatchObject({ quantityChange: 10, referenceType: "purchase", referenceId: String(purchaseId) });
   });
 
   it("lists received arrivals and prevents distributing more than remains", async () => {

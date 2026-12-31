@@ -279,9 +279,9 @@ purchasesRouter.post("/", validateBody(createPurchaseSchema), asyncHandler(async
       SELECT 1 FROM information_schema.columns
       WHERE table_schema = 'public' AND table_name = 'purchases' AND column_name = 'supplierId'
     ) AS exists`);
-  let purchase: Full;
-  if (legacyColumn[0]?.exists) {
-    purchase = await prisma.$transaction(async tx => {
+  const purchase = await prisma.$transaction(async tx => {
+    let purchaseId: number;
+    if (legacyColumn[0]?.exists) {
       let supplierRows = await tx.$queryRaw<{ id: number }[]>(Prisma.sql`
         SELECT id FROM suppliers WHERE name = 'Company stock' LIMIT 1`);
       let supplierId = supplierRows[0]?.id;
@@ -295,28 +295,42 @@ purchasesRouter.post("/", validateBody(createPurchaseSchema), asyncHandler(async
       if (!supplierId) throw badRequest("Unable to initialize company stock.");
 
       const created = await tx.$queryRaw<{ id: number }[]>(Prisma.sql`
-        INSERT INTO purchases ("supplierId", "branchId", "invoiceRef", "purchaseDate", "status", "notes", "createdById", "createdAt", "updatedAt")
-        VALUES (${supplierId}, ${branch.id}, ${b.invoiceRef ?? null}, ${new Date(`${b.purchaseDate}T00:00:00.000Z`)}, 'ORDERED', ${b.notes ?? null}, ${req.auth!.user.id}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+        INSERT INTO purchases ("supplierId", "branchId", "invoiceRef", "purchaseDate", "status", "notes", "createdById", "receivedById", "receivedAt", "createdAt", "updatedAt")
+        VALUES (${supplierId}, ${branch.id}, ${b.invoiceRef ?? null}, ${new Date(`${b.purchaseDate}T00:00:00.000Z`)}, 'RECEIVED', ${b.notes ?? null}, ${req.auth!.user.id}, ${req.auth!.user.id}, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
         RETURNING id`);
-      const purchaseId = created[0]?.id;
+      purchaseId = created[0]?.id ?? 0;
       if (!purchaseId) throw badRequest("Unable to create the purchase.");
       await tx.purchaseItem.createMany({
-        data: b.items.map(i => ({ purchaseId, productId: i.productId, quantityOrdered: i.quantity, quantityReceived: 0, unitCost: i.unitCost })),
+        data: b.items.map(i => ({ purchaseId, productId: i.productId, quantityOrdered: i.quantity, quantityReceived: i.quantity, unitCost: i.unitCost })),
       });
-      return tx.purchase.findUniqueOrThrow({ where: { id: purchaseId }, include });
-    });
-  } else {
-    purchase = await prisma.purchase.create({
-      data: {
-        branchId: branch.id, invoiceRef: b.invoiceRef ?? null, notes: b.notes ?? null,
-        purchaseDate: new Date(`${b.purchaseDate}T00:00:00.000Z`), createdById: req.auth!.user.id,
-        items: { create: b.items.map(i => ({ productId: i.productId, quantityOrdered: i.quantity, unitCost: i.unitCost })) },
-      },
-      include,
-    });
-  }
-  await audit({ userId: req.auth!.user.id, action: "PURCHASE_CREATED", entity: "purchase", entityId: purchase.id,
-    metadata: { branchId: branch.id, invoiceRef: purchase.invoiceRef }, ip: req.ip });
+    } else {
+      const created = await tx.purchase.create({
+        data: {
+          branchId: branch.id, invoiceRef: b.invoiceRef ?? null, notes: b.notes ?? null,
+          purchaseDate: new Date(`${b.purchaseDate}T00:00:00.000Z`), createdById: req.auth!.user.id,
+          receivedById: req.auth!.user.id, receivedAt: new Date(), status: "RECEIVED",
+          items: { create: b.items.map(i => ({
+            productId: i.productId, quantityOrdered: i.quantity, quantityReceived: i.quantity, unitCost: i.unitCost,
+          })) },
+        },
+        select: { id: true },
+      });
+      purchaseId = created.id;
+    }
+
+    for (const item of b.items) {
+      await applyStockChange(tx, {
+        branchId: branch.id, productId: item.productId, delta: item.quantity, type: "PURCHASE_RECEIVED",
+        userId: req.auth!.user.id, referenceType: "purchase", referenceId: purchaseId,
+      });
+    }
+
+    await tx.auditLog.create({ data: {
+      userId: req.auth!.user.id, action: "PURCHASE_CREATED", entity: "purchase", entityId: String(purchaseId),
+      metadata: { branchId: branch.id, invoiceRef: b.invoiceRef ?? null }, ip: req.ip,
+    } });
+    return tx.purchase.findUniqueOrThrow({ where: { id: purchaseId }, include });
+  });
   res.status(201).json({ purchase: present(purchase) });
 }));
 

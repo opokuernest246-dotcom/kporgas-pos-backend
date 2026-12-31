@@ -2,7 +2,7 @@ import { z } from "zod";
 import { money } from "../../utils/money.js";
 
 export const createPurchaseSchema = z.object({
-  invoiceRef: z.string().trim().max(80).transform(v => (v === "" ? null : v)).nullable().optional(),
+  invoiceRef: z.string().trim().max(255).transform(v => (v === "" ? null : v)).nullable().optional(),
   purchaseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD."),
   notes: z.string().trim().max(500).transform(v => (v === "" ? null : v)).nullable().optional(),
   items: z.array(z.object({
@@ -18,7 +18,7 @@ export const receivePurchaseSchema = z.object({
   .refine(v => v.items.some(i => i.quantity > 0), "Enter a received quantity for at least one line.");
 
 export const updatePurchaseSchema = z.object({
-  invoiceRef: z.string().trim().max(80).transform(v => (v === "" ? null : v)).nullable(),
+  invoiceRef: z.string().trim().max(255).transform(v => (v === "" ? null : v)).nullable(),
   purchaseDate: z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use YYYY-MM-DD."),
   items: z.array(z.object({
     itemId: z.number().int().positive().optional(),
