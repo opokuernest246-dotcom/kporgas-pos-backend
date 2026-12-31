@@ -255,7 +255,7 @@ purchasesRouter.post("/:purchaseId/distribute", validateBody(distributeArrivalSc
   res.status(201).json({ transfer, message: "Arrival dispatched to the destination branch." });
 }));
 
-// Recording a purchase does NOT change stock. Stock changes only when goods are confirmed received.
+// Add-stock purchases are recorded as received and update stock in one transaction.
 purchasesRouter.post("/", validateBody(createPurchaseSchema), asyncHandler(async (req, res) => {
   const b = req.body as ReturnType<typeof createPurchaseSchema.parse>;
   const [requestedBranch, products] = await Promise.all([
@@ -330,7 +330,7 @@ purchasesRouter.post("/", validateBody(createPurchaseSchema), asyncHandler(async
       metadata: { branchId: branch.id, invoiceRef: b.invoiceRef ?? null }, ip: req.ip,
     } });
     return tx.purchase.findUniqueOrThrow({ where: { id: purchaseId }, include });
-  });
+  }, { maxWait: 10_000, timeout: 30_000 });
   res.status(201).json({ purchase: present(purchase) });
 }));
 

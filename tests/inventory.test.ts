@@ -166,19 +166,36 @@ describe("branch stock", () => {
 });
 
 describe("purchases", () => {
-  let purchaseId = 0, itemId = 0;
+  let purchaseId = 0, itemId = 0, secondProductId = 0;
 
-  it("records a purchase as received and adds stock in the same operation", async () => {
+  it("records multiple purchase items as received and adds all stock in one operation", async () => {
+    const product = await prisma.product.findUniqueOrThrow({ where: { id: productId } });
+    const secondProduct = await prisma.product.create({
+      data: { name: "ZZI Second Item", categoryId: product.categoryId, costPrice: "12.00", sellingPrice: "20.00" },
+    });
+    secondProductId = secondProduct.id;
     const before = await stock(bB);
+    const beforeSecond = await prisma.branchInventory.findUnique({
+      where: { branchId_productId: { branchId: bB, productId: secondProductId } },
+    });
     const r = await mgr.post("/api/purchases").set(H).send({
-      branchId: bB, invoiceRef: "INV-ZZI-1", purchaseDate: "2026-12-01", items: [{ productId, quantity: 10, unitCost: "15.00" }],
+      branchId: bB, invoiceRef: "INV-ZZI-1", purchaseDate: "2026-12-01",
+      items: [
+        { productId, quantity: 10, unitCost: "15.00" },
+        { productId: secondProductId, quantity: 2, unitCost: "20.00" },
+      ],
     });
     expect(r.status).toBe(201);
     expect(r.body.purchase.status).toBe("RECEIVED");
-    expect(r.body.purchase.totalCost).toBe("150.00");
+    expect(r.body.purchase.totalCost).toBe("190.00");
     purchaseId = r.body.purchase.id; itemId = r.body.purchase.items[0].id;
-    expect(r.body.purchase.items[0].quantityReceived).toBe(10);
+    expect(r.body.purchase.items).toHaveLength(2);
+    expect(r.body.purchase.items.map((item: { quantityReceived: number }) => item.quantityReceived)).toEqual([10, 2]);
     expect(await stock(bB)).toBe(before! + 10);
+    const afterSecond = await prisma.branchInventory.findUnique({
+      where: { branchId_productId: { branchId: bB, productId: secondProductId } },
+    });
+    expect(afterSecond?.quantity ?? 0).toBe((beforeSecond?.quantity ?? 0) + 2);
   });
 
   it("does not allow received stock to be added a second time", async () => {
